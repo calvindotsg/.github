@@ -444,6 +444,24 @@ def run_suite(tool: Path) -> None:
         p = r.run(repo, b)
         check("ADVISORY workflows: a step added beside the gate step", p.returncode == 0 and "hard:" not in p.stdout
               and last(p) == "needs-calvin=none review=not-asked", p.stdout)
+        repo, b = r.repo(home, {".github/workflows/gate.yml": gwf.replace("    steps:", "    if: false\n    steps:")})
+        p = r.run(repo, b)
+        check("HARD workflows: `if: false` added to the gate job (Codex, #832)",
+              "hard: workflows: .github/workflows/gate.yml: + if: false" in p.stdout and p.returncode == 1, p.stdout)
+        gif = gwf.replace("    steps:", "    if: always()\n    steps:")
+        repo, b = r.repo(home, {".github/workflows/gate.yml": gif})
+        base_ok = r.run(repo, b)
+        check("...an `if: always()` added to the gate job is hard too", base_ok.returncode == 1, base_ok.stdout)
+        repo, b = r.repo(home, {".github/workflows/gate.yml": gwf.replace("on: pull_request", "on: workflow_dispatch")})
+        p = r.run(repo, b)
+        check("HARD workflows: the trigger of the gate workflow changed", "hard: workflows: .github/workflows/gate.yml: on: pull_request" in p.stdout
+              and p.returncode == 1, p.stdout)
+        repo, b = r.repo(home, {".github/workflows/gate.yml": gwf + "      - name: x\n        if: always()\n        run: echo more\n"})
+        p = r.run(repo, b)
+        check("HARD workflows: a condition added in the gate workflow", "hard: workflows: .github/workflows/gate.yml: + if: always()" in p.stdout
+              and p.returncode == 1, p.stdout)
+        repo, b = r.repo(home, {".github/workflows/other.yml": "name: docs\non: push\nif: false\n"})
+        check("ADVISORY workflows: a condition added in a workflow with no gate", r.run(repo, b).returncode == 0)
         repo, b = r.repo(home, {}, delete=(".github/workflows/other.yml",))
         check("ADVISORY workflows: an unrelated workflow file deleted", r.run(repo, b).returncode == 0)
         repo, b = r.repo(home, {".github/workflows/new.yml": "on: push\n"})
@@ -456,7 +474,8 @@ def run_suite(tool: Path) -> None:
                                                                "workflows", "workflows-edit")), p.stdout)
 
         print("-- the trusted judge (Q5 a, record 919abb82) --")
-        judge = {**home, "scripts/gate/gate-rules.py": tool.read_text(),
+        two_key = tool.read_text().replace("TWO_KEY_ENFORCED = False", "TWO_KEY_ENFORCED = True")
+        judge = {**home, "scripts/gate/gate-rules.py": two_key,
                  "scripts/gate/gate-rules.sha256": "pin  gate-rules.py\n",
                  ".github/CODEOWNERS": "/scripts/owned.sh @calvindotsg\n", "scripts/owned.sh": "o\n"}
         TJ = {"GATE_TRUSTED_JUDGE": "1"}
@@ -468,6 +487,14 @@ def run_suite(tool: Path) -> None:
             return r.run(repo, b, tool=repo / "scripts/gate/gate-rules.py", **kw)
 
         JUDGE = ("gate", "scripts/gate", ".github/CODEOWNERS")
+        real = {**judge, "scripts/gate/gate-rules.py": tool.read_text()}
+        repo, b = r.repo(real, {".github/workflows/gate.yml": "on: push\n"})
+        p = jrun(repo, b, **TJ)
+        check("TJ fails closed (Codex, #832): the real rules file with GATE_TRUSTED_JUDGE=1 keeps a gate removal hard",
+              p.returncode == 1 and "hard: workflows: .github/workflows/gate.yml: " in p.stdout and " judge=" not in last(p)
+              and "trusted judge refused: nothing in the merge path enforces the two keys yet" in p.stdout, p.stdout)
+        repo, b = r.repo(real, {"settings.json": cfg(deny=("Bash(sudo *)",))})
+        check("TJ fails closed: ...and a tag is never printed", " judge=" not in last(jrun(repo, b, **TJ)))
         repo, b = r.repo(judge, {"notes.md": "n2\n"})
         p = jrun(repo, b, **TJ)
         check("TJ: nothing fires, the tag says none",
@@ -478,7 +505,7 @@ def run_suite(tool: Path) -> None:
         check("TJ gatefile: a tag, not Calvin; CI passes with no review read",
               last(p) == 'needs-calvin=none review=not-asked judge=gate line removed or changed (gate: check "b" y)'
               and p.returncode == 0, p.stdout + p.stderr)
-        repo, b = r.repo(judge, {"scripts/gate/gate-rules.py": tool.read_text() + "# new\n",
+        repo, b = r.repo(judge, {"scripts/gate/gate-rules.py": two_key + "# new\n",
                                  "scripts/gate/gate-rules.sha256": "pin2  gate-rules.py\n"})
         p = jrun(repo, b, overlay=JUDGE, ci=True, **TJ)
         check("TJ rulesfile: the rules and the pin are a tag",
@@ -528,7 +555,7 @@ def run_suite(tool: Path) -> None:
                   f"trusted judge refused: {path} is not the base's copy" in p.stdout and " judge=" not in allr(p)
                   and p.returncode in (0, 1), p.stdout + p.stderr)
         refused({"gate": 'check "a" x\nGATE_TRUSTED_JUDGE=1 check "b" y\n'}, "gate", label="a PR's own gate")
-        refused({"scripts/gate/gate-rules.py": tool.read_text().replace('"rulesfile", "workflows", "codeowners")',
+        refused({"scripts/gate/gate-rules.py": two_key.replace('"rulesfile", "workflows", "codeowners")',
                                                                          '"rulesfile", "workflows", "codeowners", "settings")', 1)
                  + "\n"}, "scripts/gate/gate-rules.py", label="a PR's own rules")
         refused({"scripts/gate/gate-rules.sha256": "pin2  gate-rules.py\n", "scripts/owned.sh": "o2\n"},
