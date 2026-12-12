@@ -7,32 +7,36 @@ Each repository's ./gate runs a vendored, sha256-pinned copy of this file (plan 
 the orchestrator's 20 Oct ruling: one rules script, in calvindotsg/.github). It reads the change from
 --base to HEAD and prints one line per rule, then
 
-    needs-calvin=<reason; reason|none> review=<approved|missing|stale|not-needed|skipped-local>
-        [ judge=<reasons|none>, under a trusted judge]
+    flags=<advisory reasons|none>
+    needs-calvin=<hard reasons|none> review=not-asked [ judge=<reasons|none>, under a trusted judge]
 
 A control character in a reason (a file name with a newline) prints as \\xNN, so the line stays one line.
 
-THE RULES (each is "needs Calvin" when it fires)
+THE RULES. No GitHub review is read: Calvin, 12 Dec 2026 (records c461edcd 09:23:17, a7e77f7a 09:24:13, 2024cafa
+09:25:48 SGT): a PR is never held for his approval click; what needs his eyes is decided at the plan stage.
+  Advisory: printed in `flags=`, never block.
     deleted   the change deletes a tracked file
     lines     over 1,000 changed lines, memory files excluded
     memory    over 20 memory files changed (a sweep)
-    binaries  (informational, never fires) a binary file in the change is listed with its size at HEAD, or
-              "deleted". Git counts a binary as 0 lines, so the lines rule cannot see it; there is no limit.
-              Only the path and the byte count are printed, never contents.
-    scan      an added line carries a secret's shape, or an email, phone number or chat id that the base
-              tree does not already hold. The hit is named by file, line and kind; its value is never printed.
-    codeowners  a changed path (deleted and renamed ones included) is owned by @<approver> in the repo's
-              CODEOWNERS (.github/, root, then docs/), read from the base and from HEAD; plan 3.4's file paths.
-              Locally this is the only place that list binds: GitHub's code-owner review needs branch protection.
-    settings  a settings.json that has Claude Code's `permissions` or `hooks` at the base loses a deny rule, or a
-              hook command (or the statusLine command) at the base is gone or changed at HEAD. Adding is fine.
+    binaries  (informational) a binary file in the change is listed with its size at HEAD, or "deleted". Git counts
+              a binary as 0 lines, so the lines rule cannot see it; there is no limit. Never contents.
+    codeowners  a changed path (deleted and renamed ones included) is owned by @<approver> in the repo's CODEOWNERS
     gitignore a .gitignore change un-ignores: it adds a `!` line that names a secret-bearing path (credentials,
               tokens, keys, sessions, state) or opens a whole tree (`/**`, `/*`), or it removes an ignore line.
-    guards    a script that a hook or the statusLine runs (read from settings.json at the base and HEAD) changes
-              and its test does not: a test file in its directory named for it, else any test file there.
+    workflows-edit  any change under .github/workflows/ that is not a `workflows` hit below (additions included)
+  Hard, liftable: each item prints as `hard: <rule>: <item>`, the reasons form `needs-calvin=`, exit 1. A hard
+  line is lifted by a `Lift:` row in a plan, checked by the orchestrator's merge-green; no GitHub review is read.
+    settings  a settings.json that has Claude Code's `permissions` or `hooks` at the base loses a deny rule, or a
+              hook command (or the statusLine command) at the base is gone or changed at HEAD. Adding is fine.
     gatefile  the change removes or changes a line of the repo's ./gate. A line only added is fine.
     rulesfile the change touches gate-rules.py or its pin, gate-rules.sha256.
-    workflows the change touches a file under .github/workflows/.
+    workflows a workflow line that mentions the gate (the word `gate`, as in ./gate or the gate job) is removed
+              or changed, or a workflow file that held one is deleted. A line only added is fine.
+  Fail, never liftable: each item prints as `blocked: <rule>: <item>`, exit 3. The builder fixes it.
+    scan      an added line carries a secret's shape, or an email, phone number or chat id that the base
+              tree does not already hold. The hit is named by file, line and kind; its value is never printed.
+    guards    a script that a hook or the statusLine runs (read from settings.json at the base and HEAD) changes
+              and its test does not: a test file in its directory named for it, else any test file there.
 
 THE TRUSTED JUDGE (GATE_TRUSTED_JUDGE=1)
     Calvin, 26 Nov 2026 10:11:28 SGT (record 919abb82, "Two keys for four hits"): a change to the judge lands on
@@ -48,17 +52,9 @@ THE TRUSTED JUDGE (GATE_TRUSTED_JUDGE=1)
     otherwise (Python would import it), a rules file outside the repository, and a failed comparison. Only the
     value 1 asks.
 
-THE REVIEW
-    In CI (GITHUB_ACTIONS=true, a pull_request or pull_request_review event), when a rule fires, the
-    approver's latest review must be APPROVED on the PR's head sha; one on an older sha is stale. It reads
-    the reviews with GATE_GITHUB_TOKEN, which needs pull-requests: read and nothing more. A PR the approver
-    opened himself is self-authored: GitHub never counts an author's own review, so it says how to proceed.
-    Locally the review is not checked: it prints review=skipped-local and the rules are advisory. In Actions
-    under any other event there is no PR to read, so a rule that fires there cannot be decided (exit 2).
-
 EXIT CODES
-    0 nothing needs Calvin (judge tags included), or he approved the head, or a local run; 1 needs Calvin and not approved on the
-    head, or self-authored (CI); 2 cannot decide (bad base, unreadable event, API failure), which fails closed.
+    0 no hard or blocked rule fired (advisory flags do not count; judge tags included); 1 a hard rule fired;
+    3 a scan or guards rule fired (it wins over 1); 2 cannot decide (bad base), which fails closed.
 
 THE BASE, when --base is not given
     In Actions under a pull_request or pull_request_review event, HEAD must be GitHub's merge of the event's
@@ -76,40 +72,20 @@ if __name__ == "__main__" and sys.path and not sys.flags.isolated and not getatt
     del sys.path[0]
 
 import fnmatch  # noqa: E402 (after the path is fixed)
-import http.client  # noqa: E402
 import json  # noqa: E402
 import os  # noqa: E402
 import re  # noqa: E402
 import subprocess  # noqa: E402
-import urllib.error
-import urllib.parse
-import urllib.request
 
 MAX_LINES = 1000
 MAX_MEMORY = 20
 DEFAULT_MEMORY = ["projects/*/memory/*", "memory/*"]
+# Each fired rule's items, (rule, item), for the `hard:` and `blocked:` lines; rules() fills it.
+ITEMS: list = []
+HARD_RULES = ("settings", "gatefile", "rulesfile", "workflows")   # liftable by a plan's Lift: row
+FAIL_RULES = ("scan", "guards")                                   # never liftable: the builder fixes them
+GATE_WORD = re.compile(r"\bgate\b", re.I)
 
-
-def origin(url: str) -> tuple:
-    p = urllib.parse.urlparse(url)
-    return (p.scheme, p.netloc)
-
-
-# Tests only: the API override is honoured for plain-http loopback alone; anything else is GitHub over https.
-API = os.environ.get("GATE_GITHUB_API", "https://api.github.com")
-if origin(API) != ("https", "api.github.com") and not (
-        urllib.parse.urlparse(API).scheme == "http" and urllib.parse.urlparse(API).hostname == "127.0.0.1"):
-    API = "https://api.github.com"
-
-
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    """A redirect becomes an HTTP error: urllib would carry the Authorization header to wherever it points."""
-
-    def redirect_request(self, *args, **kwargs):
-        return None
-
-
-OPENER = urllib.request.build_opener(NoRedirect)
 
 SECRETS = [
     ("github token", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,})")),
@@ -240,6 +216,7 @@ def rules(base: str, memory: list[str], approver: str = "calvindotsg") -> list[t
     print(f"rule scan: {len(found)} hit(s)" + "".join(f"\n  {f}" for f in found[:20]))
     if found:
         hits.append(("scan", f"scan hit ({len(found)})"))
+        ITEMS.extend(("scan", f) for f in found)
 
     owned, where = codeowned(base, approver)
     print(f"rule codeowners: {len(owned)} changed path(s) owned by @{approver} in {where}"
@@ -252,6 +229,7 @@ def rules(base: str, memory: list[str], approver: str = "calvindotsg") -> list[t
         print(f"rule {name}: {len(found_here)} hit(s)" + "".join(f"\n  {f}" for f in found_here[:20]))
         if found_here:
             hits.append((name, f"{reason} ({', '.join(found_here[:3])})"))
+            ITEMS.extend((name, f) for f in found_here)
     return hits
 
 
@@ -364,8 +342,22 @@ def config_safety(base: str, changed: list) -> list:
     rules_files = [p for p in changed if p.rsplit("/", 1)[-1] in ("gate-rules.py", "gate-rules.sha256")]
     out.append(("rulesfile", rules_files, "gate rules or pin changed"))
 
-    flows = [p for p in changed if p.startswith(".github/workflows/")]
-    out.append(("workflows", flows, "CI workflow changed"))
+    # A workflow line that mentions the gate (./gate, the gate job or its check name), removed or changed, or a file
+    # that held one deleted, is hard. A line only added, and any edit that touches no such line, is advisory.
+    lost, other = [], []
+    for path in [p for p in changed if p.startswith(".github/workflows/")]:
+        hunk, here = False, []
+        for line in git("--literal-pathspecs", "diff", "-U0", "--text", "--no-textconv", "--no-color", "--no-ext-diff",
+                        "--no-renames", base, "HEAD", "--", path).split("\n"):
+            if line.startswith("@@"):
+                hunk = True
+            elif hunk and line.startswith("-") and GATE_WORD.search(line):
+                here.append(f"{path}: {line[1:].strip()[:80]}")
+        lost += here
+        if not here:
+            other.append(path)
+    out.append(("workflows", lost, "CI workflow gate step removed or changed"))
+    out.append(("workflows-edit", other, "CI workflow changed"))
     return out
 
 
@@ -480,45 +472,6 @@ def codeowned(base: str, approver: str) -> tuple[list[str], str]:
     return owned, where
 
 
-def api(path: str, token: str) -> list:
-    out: list = []
-    url = API + path
-    while url:
-        req = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json",
-                                                   "Authorization": f"Bearer {token}",
-                                                   "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "gate-rules"})
-        with OPENER.open(req, timeout=30) as resp:
-            page = json.loads(resp.read().decode() or "[]")
-            if not isinstance(page, list):
-                raise ValueError("the reviews API did not return a list")
-            out += page
-            m = re.search(r'<([^>]+)>;\s*rel="next"', resp.headers.get("Link") or "")
-            # The token goes only to the API's own scheme and host: a next link elsewhere is an error, not a skip.
-            if m and origin(m.group(1)) != origin(API):
-                raise ValueError("the next page is outside the API")
-            url = m.group(1) if m else ""
-    return out
-
-
-def review(approver: str) -> str:
-    """approved | missing | stale | self-authored, from the approver's latest decisive review of the PR."""
-    with open(os.environ["GITHUB_EVENT_PATH"]) as f:
-        pr = json.load(f)["pull_request"]
-    head = pr["head"]["sha"]
-    if pr["user"]["login"] == approver:
-        return "self-authored"
-    repo = os.environ["GITHUB_REPOSITORY"]
-    token = os.environ.get("GATE_GITHUB_TOKEN") or ""
-    if not token:
-        raise RuntimeError("GATE_GITHUB_TOKEN is not set")
-    mine = [r for r in api(f"/repos/{repo}/pulls/{pr['number']}/reviews?per_page=100", token)
-            if (r.get("user") or {}).get("login") == approver
-            and r.get("state") in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED")]
-    if not mine or mine[-1]["state"] != "APPROVED":
-        return "missing"
-    return "approved" if mine[-1].get("commit_id") == head else "stale"
-
-
 def main(argv: list[str]) -> int:
     sys.stdout.reconfigure(errors="backslashreplace")   # such a path prints escaped, never as a crash (F7)
     sys.stderr.reconfigure(errors="backslashreplace")
@@ -540,7 +493,7 @@ def main(argv: list[str]) -> int:
         base = base or default_base()
         hits = rules(base, memory or DEFAULT_MEMORY, approver)
     except (RuntimeError, ValueError) as e:
-        print(f"needs-calvin=undecided review=not-needed\ngate-rules: {e}", file=sys.stderr)
+        print(f"needs-calvin=undecided review=not-asked\ngate-rules: {e}", file=sys.stderr)
         return 2
     try:
         trusted, refused = trusted_judge(base)
@@ -554,32 +507,21 @@ def main(argv: list[str]) -> int:
     if trusted:
         print("gate-rules: trusted judge: the base's judge runs; gatefile, rulesfile, workflows and codeowners "
               "print as tags")
-    reasons = plain("; ".join(r for _, r in hits)) or "none"
-    actions = os.environ.get("GITHUB_ACTIONS") == "true"
-    event = os.environ.get("GITHUB_EVENT_NAME")
-    if not hits:
-        state = "not-needed"
-    elif not actions:
-        state = "skipped-local"
-    elif event not in ("pull_request", "pull_request_review"):
-        print(f"needs-calvin={reasons} review=undecided{tag}\ngate-rules: a {event} run has no PR whose review could "
-              "clear this", file=sys.stderr)
-        return 2
-    else:
-        try:
-            state = review(approver)
-        except (OSError, KeyError, TypeError, AttributeError, ValueError, RuntimeError, urllib.error.URLError,
-                http.client.HTTPException) as e:
-            print(f"needs-calvin={reasons} review=undecided{tag}\ngate-rules: cannot read the review: {e}",
-                  file=sys.stderr)
-            return 2
-    print(f"needs-calvin={reasons} review={state}{tag}")
-    if state == "skipped-local":
-        print("gate-rules: local run, review not checked (advisory)")
-    if state == "self-authored":
-        print(f"gate-rules: opened as {approver}, who cannot approve his own PR: re-open it via gh-bot, "
-              "or before phase 6 he merges it himself")
-    return 1 if state in ("missing", "stale", "self-authored") else 0
+    left = {h[0] for h in hits}
+    hard = [h for h in hits if h[0] in HARD_RULES]
+    fail = [h for h in hits if h[0] in FAIL_RULES]
+    flags = [h for h in hits if h[0] not in HARD_RULES + FAIL_RULES]
+    print(f"flags={plain('; '.join(r for _, r in flags)) or 'none'}")
+    for rule, item in ITEMS:
+        if rule in left and rule in HARD_RULES:
+            print(plain(f"hard: {rule}: {item}"))
+        elif rule in left and rule in FAIL_RULES:
+            print(plain(f"blocked: {rule}: {item}"))
+    if fail:
+        print(plain("gate-rules: blocked: " + "; ".join(r for _, r in fail)) + " (fix the change; no Lift: row clears it)")
+    # No GitHub review is read. A hard line is lifted by a Lift: row in a plan, checked by merge-green.
+    print(f"needs-calvin={plain('; '.join(r for _, r in hard)) or 'none'} review=not-asked{tag}")
+    return 3 if fail else 1 if hard else 0
 
 
 if __name__ == "__main__":
