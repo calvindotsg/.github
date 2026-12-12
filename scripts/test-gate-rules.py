@@ -444,6 +444,24 @@ def run_suite(tool: Path) -> None:
         p = r.run(repo, b)
         check("ADVISORY workflows: a step added beside the gate step", p.returncode == 0 and "hard:" not in p.stdout
               and last(p) == "needs-calvin=none review=not-asked", p.stdout)
+        repo, b = r.repo(home, {".github/workflows/gate.yml": gwf.replace("    steps:", "    if: false\n    steps:")})
+        p = r.run(repo, b)
+        check("HARD workflows: `if: false` added to the gate job (Codex, #832)",
+              "hard: workflows: .github/workflows/gate.yml: + if: false" in p.stdout and p.returncode == 1, p.stdout)
+        gif = gwf.replace("    steps:", "    if: always()\n    steps:")
+        repo, b = r.repo(home, {".github/workflows/gate.yml": gif})
+        base_ok = r.run(repo, b)
+        check("...an `if: always()` added to the gate job is hard too", base_ok.returncode == 1, base_ok.stdout)
+        repo, b = r.repo(home, {".github/workflows/gate.yml": gwf.replace("on: pull_request", "on: workflow_dispatch")})
+        p = r.run(repo, b)
+        check("HARD workflows: the trigger of the gate workflow changed", "hard: workflows: .github/workflows/gate.yml: on: pull_request" in p.stdout
+              and p.returncode == 1, p.stdout)
+        repo, b = r.repo(home, {".github/workflows/gate.yml": gwf + "      - name: x\n        if: always()\n        run: echo more\n"})
+        p = r.run(repo, b)
+        check("HARD workflows: a condition added in the gate workflow", "hard: workflows: .github/workflows/gate.yml: + if: always()" in p.stdout
+              and p.returncode == 1, p.stdout)
+        repo, b = r.repo(home, {".github/workflows/other.yml": "name: docs\non: push\nif: false\n"})
+        check("ADVISORY workflows: a condition added in a workflow with no gate", r.run(repo, b).returncode == 0)
         repo, b = r.repo(home, {}, delete=(".github/workflows/other.yml",))
         check("ADVISORY workflows: an unrelated workflow file deleted", r.run(repo, b).returncode == 0)
         repo, b = r.repo(home, {".github/workflows/new.yml": "on: push\n"})

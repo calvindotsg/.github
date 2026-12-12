@@ -85,6 +85,8 @@ ITEMS: list = []
 HARD_RULES = ("settings", "gatefile", "rulesfile", "workflows")   # liftable by a plan's Lift: row
 FAIL_RULES = ("scan", "guards")                                   # never liftable: the builder fixes them
 GATE_WORD = re.compile(r"\bgate\b", re.I)
+# A line that decides whether or when a job or step runs: added to a file that holds the gate, it is hard.
+COND_LINE = re.compile(r"^\s*(?:-\s+)?(?:if|continue-on-error|needs|timeout-minutes|branches|branches-ignore|paths|paths-ignore|types|on)\s*:")
 
 
 SECRETS = [
@@ -347,12 +349,16 @@ def config_safety(base: str, changed: list) -> list:
     lost, other = [], []
     for path in [p for p in changed if p.startswith(".github/workflows/")]:
         hunk, here = False, []
+        held = bool(GATE_WORD.search(show(base, path) or ""))   # the base file holds the gate job or step
         for line in git("--literal-pathspecs", "diff", "-U0", "--text", "--no-textconv", "--no-color", "--no-ext-diff",
                         "--no-renames", base, "HEAD", "--", path).split("\n"):
             if line.startswith("@@"):
                 hunk = True
-            elif hunk and line.startswith("-") and GATE_WORD.search(line):
+            elif hunk and line.startswith("-") and (held or GATE_WORD.search(line)):
                 here.append(f"{path}: {line[1:].strip()[:80]}")
+            elif hunk and held and line.startswith("+") and COND_LINE.match(line[1:]):
+                # Codex review of #832: `if: always()` -> `if: false` leaves ./gate untouched but stops it running.
+                here.append(f"{path}: + {line[1:].strip()[:80]}")
         lost += here
         if not here:
             other.append(path)
