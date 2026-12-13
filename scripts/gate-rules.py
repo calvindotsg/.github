@@ -10,7 +10,8 @@ the orchestrator's 20 Oct ruling: one rules script, in calvindotsg/.github). It 
     flags=<advisory reasons|none>
     needs-calvin=<hard reasons|none> review=not-asked [ judge=<reasons|none>, under a trusted judge]
 
-A control character in a reason (a file name with a newline) prints as \\xNN, so the line stays one line.
+A control character in a reason (a file name with a newline) prints as \\xNN, so the line stays one line; so does a
+space before `word=` (a file named `a review=x`), so a reason never holds a field of its own.
 
 THE RULES. No GitHub review is read: Calvin, 12 Dec 2026 (records c461edcd 09:23:17, a7e77f7a 09:24:13, 2024cafa
 09:25:48 SGT): a PR is never held for his approval click; what needs his eyes is decided at the plan stage.
@@ -453,8 +454,10 @@ def trusted_judge(base: str):
 
 def plain(text: str) -> str:
     """A reason as one line: a path with a newline or other control character in it must not start a line of its
-    own, which ./gate could read as the last needs-calvin line."""
-    return re.sub(r"[\x00-\x1f\x7f]", lambda m: f"\\x{ord(m.group(0)):02x}", text)
+    own, which ./gate could read as the last needs-calvin line. A space before `word=` prints as \\x20 too, so a
+    path named `a review=x` cannot add a field to the last line: ./gate cuts the reason at the last " review=" and
+    orch.py at the first, and both must land on the real one (.github#23)."""
+    return re.sub(r"[\x00-\x1f\x7f]| (?=[\w-]+=)", lambda m: f"\\x{ord(m.group(0)):02x}", text)
 
 
 def owner_pattern(pat: str) -> re.Pattern:

@@ -638,6 +638,17 @@ def run_suite(tool: Path) -> None:
         p = r.run(repo, b)
         check("a newline in a path never ends the reason as none", last(p).startswith(
               "needs-calvin=CI workflow gate step removed or changed (.github/workflows/a\\x0aneeds-calvin=none"), p.stdout)
+        # .github#23: ./gate cuts the reason with ${reason% review=*} (the last " review="), orch.py with
+        # .split(' review=')[0] (the first). A reason or tag must hold no " review=" of its own, or one of them errs.
+        wf = ".github/workflows/a review=x judge=y.yml"
+        repo, b = r.repo({**judge, wf: "run: ./gate\n"}, {wf: "on: push\n"})
+        for label, p in (("a reason", r.run(repo, b)), ("a judge tag", jrun(repo, b, **TJ))):
+            line = last(p)
+            reason = line[len("needs-calvin="):]
+            check(f"#23: a path holding \" review=\" in {label} leaves one field cut, read either way",
+                  line.count(" review=") == 1 and line.count(" judge=") <= 1
+                  and reason.rsplit(" review=", 1)[0] == reason.split(" review=")[0]
+                  and "a\\x20review=x\\x20judge=y.yml" in line, p.stdout)
         repo, b = r.repo(judge, {"scripts/owned.sh": "o2\n"})
         (repo / "pin-copy").write_text((repo / "scripts/gate/gate-rules.sha256").read_text())
         (repo / "scripts/gate/gate-rules.sha256").unlink()
@@ -862,7 +873,8 @@ MUTATIONS = [
     ("TJ: files beside the rules not compared", "        paths += [os.path.relpath(os.path.join(root, f), top) for f in sorted(files)]\n", ""),
     ("TJ: symlinked folders beside the rules not compared", "        paths += [os.path.relpath(os.path.join(root, d), top) for d in dirs if os.path.islink(os.path.join(root, d))]\n", ""),
     ("TJ: __pycache__ counted", "        dirs[:] = sorted(d for d in dirs if d != \"__pycache__\")", "        dirs[:] = sorted(dirs)"),
-    ("control characters printed raw", "    return re.sub(r\"[\\x00-\\x1f\\x7f]\"", "    return re.sub(r\"[\\x00]\""),
+    ("control characters printed raw", "    return re.sub(r\"[\\x00-\\x1f\\x7f]|", "    return re.sub(r\"[\\x00]|"),
+    ("#23: a field inside a reason printed raw", "| (?=[\\w-]+=)\"", "|\\x00\""),
     ("the rules file's folder left on the import path", "    del sys.path[0]\n", "    pass\n"),
     ("TJ: a symlinked judge file hashed through", "if os.path.isfile(here) and not os.path.islink(here) else", "if os.path.isfile(here) else"),
     ("an isolated run loses its first path entry", "sys.path and not sys.flags.isolated and not", "sys.path and not"),
