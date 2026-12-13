@@ -54,8 +54,8 @@ THE TRUSTED JUDGE (GATE_TRUSTED_JUDGE=1)
     beside it, the root ./gate and each CODEOWNERS file must be byte for byte the base's copies in the working
     tree (the caller puts them there, as the shared workflow's trusted-judge input does). If any differs, the
     request is refused with the path named and the rules need Calvin as before, so a PR that edits its own gate
-    to set the variable gains nothing. So is a file in the rules file's folder that the base lacks or holds
-    otherwise (Python would import it), a rules file outside the repository, and a failed comparison. Only the
+    to set the variable gains nothing. So is a module or folder in the rules file's folder that the base lacks or
+    holds otherwise (Python would import it; a shell script there is not the judge), a rules file outside the repository, and a failed comparison. Only the
     value 1 asks.
 
 EXIT CODES
@@ -78,6 +78,7 @@ if __name__ == "__main__" and sys.path and not sys.flags.isolated and not getatt
     del sys.path[0]
 
 import fnmatch  # noqa: E402 (after the path is fixed)
+import importlib.machinery  # noqa: E402
 import json  # noqa: E402
 import os  # noqa: E402
 import re  # noqa: E402
@@ -408,6 +409,9 @@ def config_safety(base: str, changed: list) -> list:
 
 
 CODEOWNERS_FILES = (".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS")   # GitHub's order: the first one found
+# A file Python could import as a module: this interpreter's suffixes, and every platform's, since the judge's run
+# and the file's maker need not share one.
+MODULE_SUFFIXES = tuple({*importlib.machinery.all_suffixes(), ".py", ".pyw", ".pyc", ".so", ".pyd"})
 JUDGE_RULES = ("gatefile", "rulesfile", "workflows", "codeowners")   # tags, not Calvin, under a trusted judge
 # Codex review of claude-code-user-config#832 (P1): GATE_TRUSTED_JUDGE turns the judge hits into a `judge=` tag, but
 # ./gate drops the tag and merge-green never reads it, so no caller enforces the two keys. Until one does, the switch
@@ -434,12 +438,19 @@ def trusted_judge(base: str):
     if rel.startswith(".." + os.sep) or rel == "..":
         return False, f"this rules file is outside the repository ({me})"
     folder = os.path.dirname(rel)
-    # The walk below covers this file and its pin when they exist; the pin is named so a deleted one counts too.
-    paths = [os.path.join(folder, "gate-rules.sha256"), "gate", *CODEOWNERS_FILES]
+    # This file and its pin are named, so a deleted one counts too.
+    paths = [rel, os.path.join(folder, "gate-rules.sha256"), "gate", *CODEOWNERS_FILES]
     # Python puts this file's folder first on the import path, so a file the PR added beside it (an fnmatch.py, a
-    # json/ package) would run inside the judge: every file there, untracked ones included, must be the base's too.
+    # json/ package) would run inside the judge: what Python could import from there, untracked files included, must
+    # be the base's too. That is a module file (source, bytecode or extension) or a folder, each with a name an import
+    # can spell; a folder counts whole. Other files (a shell script, a test-gate-rules.py) cannot run in the judge,
+    # so a PR that changes them keeps it (.github#24: here the rules sit in scripts/ beside other scripts).
     # A __pycache__ is skipped: Python loads a cached .pyc only for a source file beside it.
+    importable = lambda name: name.split(".", 1)[0].isidentifier()
     for root, dirs, files in os.walk(os.path.join(top, folder)):
+        if root == os.path.join(top, folder):
+            dirs[:] = [d for d in dirs if importable(d) and "." not in d]
+            files = [f for f in files if importable(f) and f.endswith(MODULE_SUFFIXES)]
         dirs[:] = sorted(d for d in dirs if d != "__pycache__")
         paths += [os.path.relpath(os.path.join(root, f), top) for f in sorted(files)]
         paths += [os.path.relpath(os.path.join(root, d), top) for d in dirs if os.path.islink(os.path.join(root, d))]

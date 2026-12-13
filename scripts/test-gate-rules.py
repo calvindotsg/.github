@@ -621,6 +621,23 @@ def run_suite(tool: Path) -> None:
         p = jrun(repo, b, ci=True, head="headsha", **TJ)
         check("TJ: a __pycache__ beside the rules is not counted", "judge=codeowners: 1 path(s)" in allr(p)
               and p.returncode == 0, p.stdout + p.stderr)
+        # .github#24: in this repository the rules sit in scripts/ beside other scripts. Only what Python could import
+        # from the folder (a module or package with a name import can spell) is the judge; other files are not.
+        here = {**judge, "scripts/gate/setup-repo.sh": "s\n", "scripts/gate/test-gate-rules.py": "t\n",
+                "scripts/gate/social-preview/card.html": "c\n", "scripts/gate/README.md": "r\n"}
+        repo, b = r.repo(here, {"scripts/gate/setup-repo.sh": "s2\n", "scripts/gate/test-gate-rules.py": "t2\n",
+                                "scripts/gate/social-preview/card.html": "c2\n", "scripts/gate/new.sh": "n\n",
+                                "scripts/owned.sh": "o2\n"})
+        p = jrun(repo, b, ci=True, head="headsha", **TJ)
+        check("#24: a script beside the rules that Python cannot import leaves the judge trusted",
+              "trusted judge refused" not in p.stdout and "judge=codeowners: 1 path(s)" in allr(p), p.stdout)
+        for planted in ("scripts/gate/fnmatch.pyc", "scripts/gate/fnmatch.cpython-39-darwin.so",
+                        "scripts/gate/fnmatch.abi3.so", "scripts/gate/json/decoder.py"):
+            repo, b = r.repo(judge, {planted: "x\n", "scripts/owned.sh": "o2\n"})
+            p = jrun(repo, b, ci=True, head="headsha", **TJ)
+            check(f"#24: {planted.rsplit('/', 1)[-1]} beside the rules still refuses the judge",
+                  f"trusted judge refused: {planted} is not the base's copy" in p.stdout, p.stdout)
+        repo, b = r.repo(judge, {"scripts/owned.sh": "o2\n"})
         os.chmod(repo / "gate", 0)
         p = jrun(repo, b, ci=True, head="headsha", **TJ)
         os.chmod(repo / "gate", 0o644)
@@ -855,12 +872,16 @@ MUTATIONS = [
     ("TJ: codeowners not a tag", "JUDGE_RULES = (\"gatefile\", \"rulesfile\", \"workflows\", \"codeowners\")",
      "JUDGE_RULES = (\"gatefile\", \"rulesfile\", \"workflows\")"),
     ("TJ: judge never compared", "        if now != blob(base, path):", "        if False:"),
-    ("TJ: pin not compared", "    paths = [os.path.join(folder, \"gate-rules.sha256\"), \"gate\", *CODEOWNERS_FILES]",
-     "    paths = [\"gate\", *CODEOWNERS_FILES]"),
-    ("TJ: gate not compared", "    paths = [os.path.join(folder, \"gate-rules.sha256\"), \"gate\", *CODEOWNERS_FILES]",
-     "    paths = [os.path.join(folder, \"gate-rules.sha256\"), *CODEOWNERS_FILES]"),
-    ("TJ: CODEOWNERS not compared", "    paths = [os.path.join(folder, \"gate-rules.sha256\"), \"gate\", *CODEOWNERS_FILES]",
-     "    paths = [os.path.join(folder, \"gate-rules.sha256\"), \"gate\"]"),
+    ("TJ: pin not compared", "    paths = [rel, os.path.join(folder, \"gate-rules.sha256\"), \"gate\", *CODEOWNERS_FILES]",
+     "    paths = [rel, \"gate\", *CODEOWNERS_FILES]"),
+    ("TJ: gate not compared", "    paths = [rel, os.path.join(folder, \"gate-rules.sha256\"), \"gate\", *CODEOWNERS_FILES]",
+     "    paths = [rel, os.path.join(folder, \"gate-rules.sha256\"), *CODEOWNERS_FILES]"),
+    ("TJ: CODEOWNERS not compared", "    paths = [rel, os.path.join(folder, \"gate-rules.sha256\"), \"gate\", *CODEOWNERS_FILES]",
+     "    paths = [rel, os.path.join(folder, \"gate-rules.sha256\"), \"gate\"]"),
+    ("#24: every file beside the rules is the judge", "            files = [f for f in files if importable(f) and f.endswith(MODULE_SUFFIXES)]\n", ""),
+    ("#24: only .py is a module", "MODULE_SUFFIXES = tuple(", "MODULE_SUFFIXES = (\".py\",) or tuple("),
+    ("#24: folders beside the rules not walked", "            dirs[:] = [d for d in dirs if importable(d) and \".\" not in d]\n",
+     "            dirs[:] = []\n"),
     ("TJ: a missing file on one side passes", "        if now != blob(base, path):",
      "        if now is not None and blob(base, path) is not None and now != blob(base, path):"),
     ("TJ: any value asks", "    if os.environ.get(\"GATE_TRUSTED_JUDGE\") != \"1\":", "    if not os.environ.get(\"GATE_TRUSTED_JUDGE\"):"),
