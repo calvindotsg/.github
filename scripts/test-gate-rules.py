@@ -621,6 +621,23 @@ def run_suite(tool: Path) -> None:
         p = jrun(repo, b, ci=True, head="headsha", **TJ)
         check("TJ: a __pycache__ beside the rules is not counted", "judge=codeowners: 1 path(s)" in allr(p)
               and p.returncode == 0, p.stdout + p.stderr)
+        # .github#24: in this repository the rules sit in scripts/ beside other scripts. Only what Python could import
+        # from the folder (a module or package with a name import can spell) is the judge; other files are not.
+        here = {**judge, "scripts/gate/setup-repo.sh": "s\n", "scripts/gate/test-gate-rules.py": "t\n",
+                "scripts/gate/social-preview/card.html": "c\n", "scripts/gate/README.md": "r\n"}
+        repo, b = r.repo(here, {"scripts/gate/setup-repo.sh": "s2\n", "scripts/gate/test-gate-rules.py": "t2\n",
+                                "scripts/gate/social-preview/card.html": "c2\n", "scripts/gate/new.sh": "n\n",
+                                "scripts/owned.sh": "o2\n"})
+        p = jrun(repo, b, ci=True, head="headsha", **TJ)
+        check("#24: a script beside the rules that Python cannot import leaves the judge trusted",
+              "trusted judge refused" not in p.stdout and "judge=codeowners: 1 path(s)" in allr(p), p.stdout)
+        for planted in ("scripts/gate/fnmatch.pyc", "scripts/gate/fnmatch.cpython-39-darwin.so",
+                        "scripts/gate/fnmatch.abi3.so", "scripts/gate/json/decoder.py"):
+            repo, b = r.repo(judge, {planted: "x\n", "scripts/owned.sh": "o2\n"})
+            p = jrun(repo, b, ci=True, head="headsha", **TJ)
+            check(f"#24: {planted.rsplit('/', 1)[-1]} beside the rules still refuses the judge",
+                  f"trusted judge refused: {planted} is not the base's copy" in p.stdout, p.stdout)
+        repo, b = r.repo(judge, {"scripts/owned.sh": "o2\n"})
         os.chmod(repo / "gate", 0)
         p = jrun(repo, b, ci=True, head="headsha", **TJ)
         os.chmod(repo / "gate", 0o644)
@@ -638,6 +655,17 @@ def run_suite(tool: Path) -> None:
         p = r.run(repo, b)
         check("a newline in a path never ends the reason as none", last(p).startswith(
               "needs-calvin=CI workflow gate step removed or changed (.github/workflows/a\\x0aneeds-calvin=none"), p.stdout)
+        # .github#23: ./gate cuts the reason with ${reason% review=*} (the last " review="), orch.py with
+        # .split(' review=')[0] (the first). A reason or tag must hold no " review=" of its own, or one of them errs.
+        wf = ".github/workflows/a review=x judge=y.yml"
+        repo, b = r.repo({**judge, wf: "run: ./gate\n"}, {wf: "on: push\n"})
+        for label, p in (("a reason", r.run(repo, b)), ("a judge tag", jrun(repo, b, **TJ))):
+            line = last(p)
+            reason = line[len("needs-calvin="):]
+            check(f"#23: a path holding \" review=\" in {label} leaves one field cut, read either way",
+                  line.count(" review=") == 1 and line.count(" judge=") <= 1
+                  and reason.rsplit(" review=", 1)[0] == reason.split(" review=")[0]
+                  and "a\\x20review=x\\x20judge=y.yml" in line, p.stdout)
         repo, b = r.repo(judge, {"scripts/owned.sh": "o2\n"})
         (repo / "pin-copy").write_text((repo / "scripts/gate/gate-rules.sha256").read_text())
         (repo / "scripts/gate/gate-rules.sha256").unlink()
@@ -844,12 +872,16 @@ MUTATIONS = [
     ("TJ: codeowners not a tag", "JUDGE_RULES = (\"gatefile\", \"rulesfile\", \"workflows\", \"codeowners\")",
      "JUDGE_RULES = (\"gatefile\", \"rulesfile\", \"workflows\")"),
     ("TJ: judge never compared", "        if now != blob(base, path):", "        if False:"),
-    ("TJ: pin not compared", "    paths = [os.path.join(folder, \"gate-rules.sha256\"), \"gate\", *CODEOWNERS_FILES]",
-     "    paths = [\"gate\", *CODEOWNERS_FILES]"),
-    ("TJ: gate not compared", "    paths = [os.path.join(folder, \"gate-rules.sha256\"), \"gate\", *CODEOWNERS_FILES]",
-     "    paths = [os.path.join(folder, \"gate-rules.sha256\"), *CODEOWNERS_FILES]"),
-    ("TJ: CODEOWNERS not compared", "    paths = [os.path.join(folder, \"gate-rules.sha256\"), \"gate\", *CODEOWNERS_FILES]",
-     "    paths = [os.path.join(folder, \"gate-rules.sha256\"), \"gate\"]"),
+    ("TJ: pin not compared", "    paths = [rel, os.path.join(folder, \"gate-rules.sha256\"), \"gate\", *CODEOWNERS_FILES]",
+     "    paths = [rel, \"gate\", *CODEOWNERS_FILES]"),
+    ("TJ: gate not compared", "    paths = [rel, os.path.join(folder, \"gate-rules.sha256\"), \"gate\", *CODEOWNERS_FILES]",
+     "    paths = [rel, os.path.join(folder, \"gate-rules.sha256\"), *CODEOWNERS_FILES]"),
+    ("TJ: CODEOWNERS not compared", "    paths = [rel, os.path.join(folder, \"gate-rules.sha256\"), \"gate\", *CODEOWNERS_FILES]",
+     "    paths = [rel, os.path.join(folder, \"gate-rules.sha256\"), \"gate\"]"),
+    ("#24: every file beside the rules is the judge", "            files = [f for f in files if importable(f) and f.endswith(MODULE_SUFFIXES)]\n", ""),
+    ("#24: only .py is a module", "MODULE_SUFFIXES = tuple(", "MODULE_SUFFIXES = (\".py\",) or tuple("),
+    ("#24: folders beside the rules not walked", "            dirs[:] = [d for d in dirs if importable(d) and \".\" not in d]\n",
+     "            dirs[:] = []\n"),
     ("TJ: a missing file on one side passes", "        if now != blob(base, path):",
      "        if now is not None and blob(base, path) is not None and now != blob(base, path):"),
     ("TJ: any value asks", "    if os.environ.get(\"GATE_TRUSTED_JUDGE\") != \"1\":", "    if not os.environ.get(\"GATE_TRUSTED_JUDGE\"):"),
@@ -862,7 +894,8 @@ MUTATIONS = [
     ("TJ: files beside the rules not compared", "        paths += [os.path.relpath(os.path.join(root, f), top) for f in sorted(files)]\n", ""),
     ("TJ: symlinked folders beside the rules not compared", "        paths += [os.path.relpath(os.path.join(root, d), top) for d in dirs if os.path.islink(os.path.join(root, d))]\n", ""),
     ("TJ: __pycache__ counted", "        dirs[:] = sorted(d for d in dirs if d != \"__pycache__\")", "        dirs[:] = sorted(dirs)"),
-    ("control characters printed raw", "    return re.sub(r\"[\\x00-\\x1f\\x7f]\"", "    return re.sub(r\"[\\x00]\""),
+    ("control characters printed raw", "    return re.sub(r\"[\\x00-\\x1f\\x7f]|", "    return re.sub(r\"[\\x00]|"),
+    ("#23: a field inside a reason printed raw", "| (?=[\\w-]+=)\"", "|\\x00\""),
     ("the rules file's folder left on the import path", "    del sys.path[0]\n", "    pass\n"),
     ("TJ: a symlinked judge file hashed through", "if os.path.isfile(here) and not os.path.islink(here) else", "if os.path.isfile(here) else"),
     ("an isolated run loses its first path entry", "sys.path and not sys.flags.isolated and not", "sys.path and not"),
