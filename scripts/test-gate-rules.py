@@ -444,6 +444,30 @@ def run_suite(tool: Path) -> None:
         p = r.run(repo, b)
         check("ADVISORY workflows: a step added beside the gate step", p.returncode == 0 and "hard:" not in p.stdout
               and last(p) == "needs-calvin=none review=not-asked", p.stdout)
+        # Codex review of claude-code-user-config#832, round 2 (P1): an entry added under a trigger filter list the
+        # base already has changes when the gate runs, with no key line added. Red before the fix: advisory, exit 0.
+        fwf = ("name: gate\non:\n  pull_request:\n    paths-ignore:\n      - 'docs/**'\n    branches-ignore:\n"
+               "      - 'wip/**'\njobs:\n  gate:\n    needs:\n      - lint\n    steps:\n      - run: ./gate\n")
+        home_f = dict(home, **{".github/workflows/gate.yml": fwf})
+        repo, b = r.repo(home_f, {".github/workflows/gate.yml": fwf.replace("      - 'docs/**'\n",
+                                                                            "      - 'docs/**'\n      - 'scripts/**'\n")})
+        p = r.run(repo, b)
+        check("HARD workflows: an entry added under an existing paths-ignore list (Codex, #832 round 2)",
+              "hard: workflows: .github/workflows/gate.yml: + - 'scripts/**'" in p.stdout and p.returncode == 1,
+              p.stdout)
+        repo, b = r.repo(home_f, {".github/workflows/gate.yml": fwf.replace("      - 'wip/**'\n",
+                                                                            "      - 'wip/**'\n      - 'main'\n")})
+        p = r.run(repo, b)
+        check("HARD workflows: ...and under an existing branches-ignore list",
+              "hard: workflows: .github/workflows/gate.yml: + - 'main'" in p.stdout and p.returncode == 1, p.stdout)
+        repo, b = r.repo(home_f, {".github/workflows/gate.yml": fwf.replace("      - lint\n", "      - lint\n      - slow\n")})
+        p = r.run(repo, b)
+        check("HARD workflows: ...and under the gate job's needs list",
+              "hard: workflows: .github/workflows/gate.yml: + - slow" in p.stdout and p.returncode == 1, p.stdout)
+        repo, b = r.repo(home_f, {".github/workflows/gate.yml": fwf + "      - run: echo more\n"})
+        p = r.run(repo, b)
+        check("ADVISORY workflows: ...while a step added in that file stays a flag", p.returncode == 0
+              and "hard:" not in p.stdout, p.stdout)
         repo, b = r.repo(home, {".github/workflows/gate.yml": gwf.replace("    steps:", "    if: false\n    steps:")})
         p = r.run(repo, b)
         check("HARD workflows: `if: false` added to the gate job (Codex, #832)",
