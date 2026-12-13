@@ -31,7 +31,10 @@ THE RULES. No GitHub review is read: Calvin, 12 Dec 2026 (records c461edcd 09:23
     gatefile  the change removes or changes a line of the repo's ./gate. A line only added is fine.
     rulesfile the change touches gate-rules.py or its pin, gate-rules.sha256.
     workflows a workflow line that mentions the gate (the word `gate`, as in ./gate or the gate job) is removed
-              or changed, or a workflow file that held one is deleted. A line only added is fine.
+              or changed, or a workflow file that held one is deleted. In such a file, a line added that decides
+              whether or when a job runs is hard too: a condition key (if, needs, on, paths, branches, types and
+              the like), or any line under an if, needs or trigger filter list (paths-ignore: - 'scripts/**').
+              Other added lines, such as a new step, are fine.
   Fail, never liftable: each item prints as `blocked: <rule>: <item>`, exit 3. The builder fixes it.
     scan      an added line carries a secret's shape, or an email, phone number or chat id that the base
               tree does not already hold. The hit is named by file, line and kind; its value is never printed.
@@ -89,6 +92,34 @@ FAIL_RULES = ("scan", "guards")                                   # never liftab
 GATE_WORD = re.compile(r"\bgate\b", re.I)
 # A line that decides whether or when a job or step runs: added to a file that holds the gate, it is hard.
 COND_LINE = re.compile(r"^\s*(?:-\s+)?(?:if|continue-on-error|needs|timeout-minutes|branches|branches-ignore|paths|paths-ignore|types|on)\s*:")
+# A key whose block lists when a job or workflow runs: a line added anywhere under it changes that (Codex review of
+# claude-code-user-config#832, round 2: `- 'scripts/**'` added under an existing paths-ignore).
+COND_BLOCK = re.compile(r"^\s*(?:-\s+)?(?:if|needs|branches|branches-ignore|paths|paths-ignore|tags|tags-ignore|types)\s*:")
+HUNK_NEW = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+
+
+def under_cond(lines, i):
+    """Does line i (0-based) of a workflow sit inside a COND_BLOCK key's block? Walks up to each line indented less,
+    as YAML nests; a blank or comment line is skipped."""
+    if not 0 <= i < len(lines):
+        return False
+    text = lines[i]
+    indent = len(text) - len(text.lstrip())
+    for j in range(i - 1, -1, -1):
+        up = lines[j]
+        if not up.strip() or up.lstrip().startswith("#"):
+            continue
+        k = len(up) - len(up.lstrip())
+        # A parent is indented less, or (YAML allows it) a key at the same indent whose list this item is in.
+        same_level_list = (k == indent and text.lstrip().startswith("-") and not up.lstrip().startswith("-")
+                           and up.rstrip().endswith(":"))
+        if k < indent or same_level_list:
+            if COND_BLOCK.match(up):
+                return True
+            if k == 0:
+                return False
+            text, indent = up, k
+    return False
 
 
 SECRETS = [
@@ -350,17 +381,23 @@ def config_safety(base: str, changed: list) -> list:
     # that held one deleted, is hard. A line only added, and any edit that touches no such line, is advisory.
     lost, other = [], []
     for path in [p for p in changed if p.startswith(".github/workflows/")]:
-        hunk, here = False, []
+        hunk, here, at = False, [], 0
         held = bool(GATE_WORD.search(show(base, path) or ""))   # the base file holds the gate job or step
+        head_lines = (show("HEAD", path) or "").split("\n") if held else []
         for line in git("--literal-pathspecs", "diff", "-U0", "--text", "--no-textconv", "--no-color", "--no-ext-diff",
                         "--no-renames", base, "HEAD", "--", path).split("\n"):
             if line.startswith("@@"):
                 hunk = True
+                m = HUNK_NEW.match(line)
+                at = int(m.group(1)) if m else 0   # the HEAD line number of the hunk's first added line
             elif hunk and line.startswith("-") and (held or GATE_WORD.search(line)):
                 here.append(f"{path}: {line[1:].strip()[:80]}")
-            elif hunk and held and line.startswith("+") and COND_LINE.match(line[1:]):
+            elif hunk and line.startswith("+"):
                 # Codex review of #832: `if: always()` -> `if: false` leaves ./gate untouched but stops it running.
-                here.append(f"{path}: + {line[1:].strip()[:80]}")
+                # Round 2: so does an entry added under a filter list the base already had (paths-ignore, needs).
+                if held and (COND_LINE.match(line[1:]) or under_cond(head_lines, at - 1)):
+                    here.append(f"{path}: + {line[1:].strip()[:80]}")
+                at += 1
         lost += here
         if not here:
             other.append(path)
