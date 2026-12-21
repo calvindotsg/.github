@@ -36,6 +36,13 @@ on:
         description: Put fish on PATH in both jobs (neither image has it).
         type: boolean
         default: false
+      linux-timeout-minutes:
+        description: >-
+          Minutes before the Linux job is cancelled. A caller cannot set timeout-minutes on a job
+          that calls a reusable workflow, so a gate that builds a site and drives a browser passes
+          a larger figure here. The default keeps every current caller at 5.
+        type: number
+        default: 5
 
 # pull-requests: read lets gate-rules.py read the PR's reviews when a change needs Calvin (plan 3.4).
 permissions:
@@ -55,7 +62,7 @@ env:
 jobs:
   linux:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: ${{ inputs.linux-timeout-minutes }}
     outputs:
       mac: ${{ steps.scope.outputs.mac }}
     steps:

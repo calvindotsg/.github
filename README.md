@@ -126,13 +126,14 @@ a local command. It is public so private repositories can call it. Nothing runs 
 | `gate-command` | string, required | Run from the repository root by both jobs; exit 0 is a pass |
 | `mac-scope` | string | Globs, separated by spaces or newlines, for paths that need macOS. `*` also matches `/` |
 | `fish` | boolean | Puts fish on PATH: on Linux 4.9.3, the release's static binary, digest-pinned and cached; on macOS, Homebrew's |
+| `linux-timeout-minutes` | number | Minutes before the Linux job is cancelled; default 5. A calling job cannot set `timeout-minutes` itself |
 
 - **`linux`** runs on every call. It runs the gate with `GATE_RUNNER=linux` and decides whether macOS
   is needed: yes on a scheduled or manual run, else only when the PR changes a path in `mac-scope`.
 - **`macos`** has `needs: linux` and a job-level `if:`. It runs the gate with `GATE_RUNNER=macos`,
   with `python3` pointed at `/usr/bin/python3`, since the image puts Homebrew's Python first.
-- Built in: `contents: read`, actions pinned by full SHA, timeouts of 5 (Linux) and 10 (macOS)
-  minutes, and a concurrency group that cancels a superseded PR run and never a scheduled one.
+- Built in: `contents: read`, actions pinned by full SHA, timeouts of 5 (Linux, unless the
+  caller passes `linux-timeout-minutes`) and 10 (macOS) minutes, and a concurrency group that cancels a superseded PR run and never a scheduled one.
 
 A caller, pinned by full SHA. It has no `push` trigger, and its weekly full pass is off the hour:
 
