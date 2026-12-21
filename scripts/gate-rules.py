@@ -32,10 +32,11 @@ THE RULES. No GitHub review is read: Calvin, 12 Dec 2026 (records c461edcd 09:23
     gatefile  the change removes or changes a line of the repo's ./gate. A line only added is fine.
     rulesfile the change touches gate-rules.py or its pin, gate-rules.sha256.
     workflows a workflow line that mentions the gate (the word `gate`, as in ./gate or the gate job) is removed
-              or changed, or a workflow file that held one is deleted. In such a file, a line added that decides
-              whether or when a job runs is hard too: a condition key (if, needs, on, paths, branches, types and
-              the like), or any line under an if, needs or trigger filter list (paths-ignore: - 'scripts/**').
-              Other added lines, such as a new step, are fine.
+              or changed, or a workflow file that held one is deleted. In such a file, a line added or removed that
+              decides whether or when a job runs is hard too: a condition key (if, needs, on, paths, branches, tags,
+              types and the like, quoted or not), or any line under an if, needs or trigger filter list
+              (paths-ignore: - 'scripts/**'); a line removed under `on:` too. Other lines, such as a new step, a
+              comment or another job's name, are fine (`workflows-edit`).
   Fail, never liftable: each item prints as `blocked: <rule>: <item>`, exit 3. The builder fixes it.
     scan      an added line carries a secret's shape, or an email, phone number or chat id that the base
               tree does not already hold. The hit is named by file, line and kind; its value is never printed.
@@ -93,16 +94,44 @@ HARD_RULES = ("settings", "gatefile", "rulesfile", "workflows")   # liftable by 
 FAIL_RULES = ("scan", "guards")                                   # never liftable: the builder fixes them
 GATE_WORD = re.compile(r"\bgate\b", re.I)
 # A line that decides whether or when a job or step runs: added to a file that holds the gate, it is hard.
-COND_LINE = re.compile(r"^\s*(?:-\s+)?(?:if|continue-on-error|needs|timeout-minutes|branches|branches-ignore|paths|paths-ignore|types|on)\s*:")
+# Codex review of claude-code-user-config#832, round 3 (P1): tags and tags-ignore are here too (`tags: ['v*']` added
+# under push: stops the workflow running on branch pushes), and every key is read as YAML reads it, quoted or not.
+COND_LINE = frozenset({"if", "continue-on-error", "needs", "timeout-minutes", "branches", "branches-ignore", "paths",
+                       "paths-ignore", "tags", "tags-ignore", "types", "on"})
 # A key whose block lists when a job or workflow runs: a line added anywhere under it changes that (Codex review of
 # claude-code-user-config#832, round 2: `- 'scripts/**'` added under an existing paths-ignore).
-COND_BLOCK = re.compile(r"^\s*(?:-\s+)?(?:if|needs|branches|branches-ignore|paths|paths-ignore|tags|tags-ignore|types)\s*:")
-HUNK_NEW = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+COND_BLOCK = frozenset({"if", "needs", "branches", "branches-ignore", "paths", "paths-ignore", "tags", "tags-ignore",
+                        "types"})
+# A line removed under `on:` (an event, or a filter of one) changes when the workflow runs, too.
+COND_BLOCK_ON = COND_BLOCK | {"on"}
+HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+# A block mapping key, as YAML 1.2 writes one: plain, 'single-quoted' ('' is a quote) or "double-quoted" (with escapes).
+# GitHub Actions reads `'if': false` and `"paths-ignore":` as the keys if and paths-ignore (Codex, #832 round 3).
+YAML_KEY = re.compile(r"""^\s*(?:-\s+)?(?:'((?:[^']|'')*)'|"((?:[^"\\]|\\.)*)"|([^\s'"#][^:#]*?))\s*:(?:\s|$)""")
 
 
-def under_cond(lines, i):
-    """Does line i (0-based) of a workflow sit inside a COND_BLOCK key's block? Walks up to each line indented less,
-    as YAML nests; a blank or comment line is skipped."""
+def yaml_key(line):
+    """The key a workflow line opens, as YAML reads it, or None. A double-quoted key whose escapes cannot be read
+    returns "if", so it counts as a condition: the gate fails closed."""
+    m = YAML_KEY.match(line)
+    if not m:
+        return None
+    single, double, plain = m.groups()
+    if single is not None:
+        return single.replace("''", "'")
+    if double is not None:
+        if "\\" not in double:
+            return double
+        try:
+            return double.encode("latin-1", "backslashreplace").decode("unicode_escape")
+        except (UnicodeError, ValueError):
+            return "if"
+    return plain.strip()
+
+
+def under_cond(lines, i, keys=COND_BLOCK):
+    """Does line i (0-based) of a workflow sit inside the block of a key in keys? Walks up to each line indented
+    less, as YAML nests; a blank or comment line is skipped."""
     if not 0 <= i < len(lines):
         return False
     text = lines[i]
@@ -116,7 +145,7 @@ def under_cond(lines, i):
         same_level_list = (k == indent and text.lstrip().startswith("-") and not up.lstrip().startswith("-")
                            and up.rstrip().endswith(":"))
         if k < indent or same_level_list:
-            if COND_BLOCK.match(up):
+            if yaml_key(up) in keys:
                 return True
             if k == 0:
                 return False
@@ -386,18 +415,27 @@ def config_safety(base: str, changed: list) -> list:
         hunk, here, at = False, [], 0
         held = bool(GATE_WORD.search(show(base, path) or ""))   # the base file holds the gate job or step
         head_lines = (show("HEAD", path) or "").split("\n") if held else []
+        base_lines = (show(base, path) or "").split("\n") if held else []
+        old = 0
         for line in git("--literal-pathspecs", "diff", "-U0", "--text", "--no-textconv", "--no-color", "--no-ext-diff",
                         "--no-renames", base, "HEAD", "--", path).split("\n"):
             if line.startswith("@@"):
                 hunk = True
-                m = HUNK_NEW.match(line)
-                at = int(m.group(1)) if m else 0   # the HEAD line number of the hunk's first added line
-            elif hunk and line.startswith("-") and (held or GATE_WORD.search(line)):
-                here.append(f"{path}: {line[1:].strip()[:80]}")
+                m = HUNK.match(line)
+                old = int(m.group(1)) if m else 0   # the base line number of the hunk's first removed line
+                at = int(m.group(2)) if m else 0    # the HEAD line number of the hunk's first added line
+            elif hunk and line.startswith("-"):
+                # Codex review of #832, round 3 (P2): a removed line is hard only when it names the gate or decides
+                # whether or when it runs (a condition key, or a line under one or under `on:`); a comment or another
+                # job's name removed in the gate's file stays advisory.
+                if GATE_WORD.search(line) or (held and (yaml_key(line[1:]) in COND_LINE
+                                                        or under_cond(base_lines, old - 1, COND_BLOCK_ON))):
+                    here.append(f"{path}: {line[1:].strip()[:80]}")
+                old += 1
             elif hunk and line.startswith("+"):
                 # Codex review of #832: `if: always()` -> `if: false` leaves ./gate untouched but stops it running.
                 # Round 2: so does an entry added under a filter list the base already had (paths-ignore, needs).
-                if held and (COND_LINE.match(line[1:]) or under_cond(head_lines, at - 1)):
+                if held and (yaml_key(line[1:]) in COND_LINE or under_cond(head_lines, at - 1)):
                     here.append(f"{path}: + {line[1:].strip()[:80]}")
                 at += 1
         lost += here

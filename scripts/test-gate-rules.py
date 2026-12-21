@@ -488,6 +488,63 @@ def run_suite(tool: Path) -> None:
         check("ADVISORY workflows: a condition added in a workflow with no gate", r.run(repo, b).returncode == 0)
         repo, b = r.repo(home, {}, delete=(".github/workflows/other.yml",))
         check("ADVISORY workflows: an unrelated workflow file deleted", r.run(repo, b).returncode == 0)
+        # Codex review of claude-code-user-config#832, round 3. P1: an inline tags filter under an existing push:
+        # (GitHub: with only tags defined, branch pushes no longer run it). Red before the fix: advisory, exit 0.
+        pwf = ("name: gate\non:\n  push:\n  'pull_request':\n    'paths-ignore':\n      - 'docs/**'\njobs:\n  gate:\n"
+               "    runs-on: ubuntu-latest\n    steps:\n      - run: ./gate\n  docs:\n    name: Docs build\n"
+               "    # builds the docs site\n    runs-on: ubuntu-latest\n    steps:\n      - run: make docs\n")
+        home_p = dict(home, **{".github/workflows/gate.yml": pwf})
+        repo, b = r.repo(home_p, {".github/workflows/gate.yml": pwf.replace("  push:\n", "  push:\n    tags: ['v*']\n")})
+        p = r.run(repo, b)
+        check("HARD workflows: an inline `tags:` filter added under push: (Codex, #832 round 3)",
+              "hard: workflows: .github/workflows/gate.yml: + tags: ['v*']" in p.stdout and p.returncode == 1, p.stdout)
+        repo, b = r.repo(home_p, {".github/workflows/gate.yml": pwf.replace("  push:\n", "  push:\n    tags-ignore: ['x']\n")})
+        p = r.run(repo, b)
+        check("HARD workflows: ...and an inline `tags-ignore:`", "+ tags-ignore: ['x']" in p.stdout and p.returncode == 1,
+              p.stdout)
+        # P1: a quoted key is the same key to YAML and to GitHub.
+        repo, b = r.repo(home_p, {".github/workflows/gate.yml": pwf.replace(
+            "  gate:\n    runs-on", "  gate:\n    'if': false\n    runs-on")})
+        p = r.run(repo, b)
+        check("HARD workflows: a quoted `'if': false` added to the gate job (Codex, #832 round 3)",
+              "hard: workflows: .github/workflows/gate.yml: + 'if': false" in p.stdout and p.returncode == 1, p.stdout)
+        repo, b = r.repo(home_p, {".github/workflows/gate.yml": pwf.replace(
+            "  gate:\n    runs-on", "  gate:\n    \"\\x69f\": false\n    runs-on")})
+        p = r.run(repo, b)
+        check("HARD workflows: ...and a double-quoted key spelled with an escape", p.returncode == 1
+              and "hard: workflows: .github/workflows/gate.yml: + " in p.stdout, p.stdout)
+        repo, b = r.repo(home_p, {".github/workflows/gate.yml": pwf.replace(
+            "      - 'docs/**'\n", "      - 'docs/**'\n      - 'scripts/**'\n")})
+        p = r.run(repo, b)
+        check("HARD workflows: an entry added under a quoted 'paths-ignore': (Codex, #832 round 3)",
+              "hard: workflows: .github/workflows/gate.yml: + - 'scripts/**'" in p.stdout and p.returncode == 1, p.stdout)
+        # P2: in the gate's own file, a removed line that is neither the gate nor a run condition stays advisory.
+        repo, b = r.repo(home_p, {".github/workflows/gate.yml": pwf.replace("name: Docs build", "name: Docs site")})
+        p = r.run(repo, b)
+        check("ADVISORY workflows: another job's name changed in the gate's file (Codex, #832 round 3 P2)",
+              p.returncode == 0 and "hard:" not in p.stdout
+              and "flags=CI workflow changed (.github/workflows/gate.yml)" in p.stdout, p.stdout)
+        repo, b = r.repo(home_p, {".github/workflows/gate.yml": pwf.replace("    # builds the docs site\n", "")})
+        p = r.run(repo, b)
+        check("ADVISORY workflows: ...and a comment removed there", p.returncode == 0 and "hard:" not in p.stdout, p.stdout)
+        repo, b = r.repo(home_p, {".github/workflows/gate.yml": pwf.replace("      - run: make docs\n",
+                                                                            "      - run: make site\n")})
+        p = r.run(repo, b)
+        check("ADVISORY workflows: ...and another job's step edited", p.returncode == 0 and "hard:" not in p.stdout,
+              p.stdout)
+        # ...while a removal that changes when the gate runs stays hard.
+        repo, b = r.repo(home_p, {".github/workflows/gate.yml": pwf.replace("      - 'docs/**'\n", "      - 'x/**'\n")})
+        p = r.run(repo, b)
+        check("HARD workflows: an entry removed from a quoted paths-ignore list",
+              "hard: workflows: .github/workflows/gate.yml: - 'docs/**'" in p.stdout and p.returncode == 1, p.stdout)
+        repo, b = r.repo(home_p, {".github/workflows/gate.yml": pwf.replace("  push:\n", "")})
+        p = r.run(repo, b)
+        check("HARD workflows: an event removed from on:", "hard: workflows: .github/workflows/gate.yml: push:" in p.stdout
+              and p.returncode == 1, p.stdout)
+        repo, b = r.repo(dict(home, **{".github/workflows/gate.yml": gif}), {".github/workflows/gate.yml": gwf})
+        p = r.run(repo, b)
+        check("HARD workflows: an `if:` removed from the gate job", "hard: workflows: .github/workflows/gate.yml: if: always()"
+              in p.stdout and p.returncode == 1, p.stdout)
         repo, b = r.repo(home, {".github/workflows/new.yml": "on: push\n"})
         check("a new workflow is a flag", "flags=CI workflow changed (.github/workflows/new.yml)" in allr(r.run(repo, b)))
         repo, b = r.repo(home, {".github/PULL_REQUEST_TEMPLATE.md": "t\n"})
@@ -853,9 +910,15 @@ MUTATIONS = [
     ("workflows: never fires", "    for path in [p for p in changed if p.startswith(\".github/workflows/\")]:", "    for path in []:"),
     ("workflows: all of .github", "    for path in [p for p in changed if p.startswith(\".github/workflows/\")]:",
      "    for path in [p for p in changed if p.startswith(\".github/\")]:"),
-    ("workflows: additions count", "            elif hunk and line.startswith(\"-\") and GATE_WORD.search(line):",
-     "            elif hunk and line[:1] in \"+-\" and GATE_WORD.search(line):"),
-    ("workflows: any removed line is hard", "line.startswith(\"-\") and GATE_WORD.search(line)", "line.startswith(\"-\")"),
+    # Codex review of claude-code-user-config#832, round 3: these two anchored on a line #28 rewrote (STALE since).
+    ("workflows: any added line is hard", "                if held and (yaml_key(line[1:]) in COND_LINE or under_cond(head_lines, at - 1)):",
+     "                if held:"),
+    ("workflows: any removed line is hard", "                if GATE_WORD.search(line) or (held and", "                if True or (held and"),
+    ("workflows: tags not a condition", "\"paths-ignore\", \"tags\", \"tags-ignore\", \"types\", \"on\"})",
+     "\"paths-ignore\", \"types\", \"on\"})"),
+    ("workflows: quoted keys not read", "        return single.replace(\"''\", \"'\")\n", "        return None\n"),
+    ("workflows: double-quoted keys not read", "        if \"\\\\\" not in double:\n            return double\n", "        return None\n"),
+    ("workflows: removed conditions ignored", "or under_cond(base_lines, old - 1, COND_BLOCK_ON)", "or False"),
     ("workflows: a gate file's other lines ignored", "        if not here:\n            other.append(path)", "        other.append(path)"),
     ("hard rules exit 0", "    return 3 if fail else 1 if hard else 0", "    return 3 if fail else 0"),
     ("blocked rules exit 1", "    return 3 if fail else 1 if hard else 0", "    return 1 if fail or hard else 0"),
