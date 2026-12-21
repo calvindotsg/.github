@@ -545,6 +545,56 @@ def run_suite(tool: Path) -> None:
         p = r.run(repo, b)
         check("HARD workflows: an `if:` removed from the gate job", "hard: workflows: .github/workflows/gate.yml: if: always()"
               in p.stdout and p.returncode == 1, p.stdout)
+        # Codex review of claude-code-user-config#832, round 4. P1: the gate step's own run block and keys. Red before
+        # the fix: advisory, exit 0.
+        swf = ("name: gate\non:\n  # also on pull requests\n  pull_request:\n    paths-ignore:\n      - 'docs/**'\njobs:\n"
+               "  gate:\n    runs-on: ubuntu-latest\n    # Run the gate here\n    steps:\n      - uses: actions/checkout@v4\n"
+               "      - name: run it\n        run: |\n          echo start\n          ./gate\n  docs:\n"
+               "    runs-on: ubuntu-latest\n    steps:\n      - run: make docs\n")
+        home_s = dict(home, **{".github/workflows/gate.yml": swf})
+        repo, b = r.repo(home_s, {".github/workflows/gate.yml": swf.replace("          ./gate\n",
+                                                                            "          exit 0\n          ./gate\n")})
+        p = r.run(repo, b)
+        check("HARD workflows: `exit 0` added before ./gate in its run: | block (Codex, #832 round 4)",
+              "hard: workflows: .github/workflows/gate.yml: + exit 0" in p.stdout and p.returncode == 1, p.stdout)
+        repo, b = r.repo(home_s, {".github/workflows/gate.yml": swf.replace("        run: |\n",
+                                                                            "        shell: python {0}\n        run: |\n")})
+        p = r.run(repo, b)
+        check("HARD workflows: ...and a `shell:` added to the gate step",
+              "hard: workflows: .github/workflows/gate.yml: + shell: python {0}" in p.stdout and p.returncode == 1, p.stdout)
+        repo, b = r.repo(home_s, {".github/workflows/gate.yml": swf.replace(
+            "      - uses: actions/checkout@v4\n", "      - uses: actions/checkout@v4\n      - run: printf 'exit 0' > gate\n")})
+        p = r.run(repo, b)
+        check("HARD workflows: ...and a new step that rewrites ./gate", "+ - run: printf 'exit 0' > gate" in p.stdout
+              and p.returncode == 1, p.stdout)
+        repo, b = r.repo(home_s, {".github/workflows/gate.yml": swf.replace("          echo start\n", "")})
+        p = r.run(repo, b)
+        check("HARD workflows: ...and a line removed from the gate step's run block",
+              "hard: workflows: .github/workflows/gate.yml: echo start" in p.stdout and p.returncode == 1, p.stdout)
+        repo, b = r.repo(home_s, {".github/workflows/gate.yml": swf.replace(
+            "    # Run the gate here\n", "    # Run the gate here\n    env:\n      GATE: 'off'\n")})
+        p = r.run(repo, b)
+        check("HARD workflows: ...and a line added outside any step that names the gate",
+              "hard: workflows: .github/workflows/gate.yml: + GATE: 'off'" in p.stdout and p.returncode == 1, p.stdout)
+        repo, b = r.repo(home_s, {".github/workflows/gate.yml": swf.replace("      - run: make docs\n",
+                                                                            "      - run: make docs\n      - run: make more\n")})
+        p = r.run(repo, b)
+        check("ADVISORY workflows: ...while a step added to another job stays a flag", p.returncode == 0
+              and "hard:" not in p.stdout, p.stdout)
+        # P2: a line that is only a comment is never hard, even one that names the gate or sits under on:.
+        repo, b = r.repo(home_s, {".github/workflows/gate.yml": swf.replace("    # Run the gate here\n", "")})
+        p = r.run(repo, b)
+        check("ADVISORY workflows: a comment naming the gate removed (Codex, #832 round 4 P2)", p.returncode == 0
+              and "hard:" not in p.stdout, p.stdout)
+        repo, b = r.repo(home_s, {".github/workflows/gate.yml": swf.replace("  # also on pull requests\n", "")})
+        p = r.run(repo, b)
+        check("ADVISORY workflows: ...and a comment under on: removed", p.returncode == 0 and "hard:" not in p.stdout,
+              p.stdout)
+        repo, b = r.repo(home_s, {".github/workflows/gate.yml": swf.replace(
+            "      - 'docs/**'\n", "      - 'docs/**'\n      # more to come\n")})
+        p = r.run(repo, b)
+        check("ADVISORY workflows: ...and a comment added under paths-ignore", p.returncode == 0
+              and "hard:" not in p.stdout, p.stdout)
         repo, b = r.repo(home, {".github/workflows/new.yml": "on: push\n"})
         check("a new workflow is a flag", "flags=CI workflow changed (.github/workflows/new.yml)" in allr(r.run(repo, b)))
         repo, b = r.repo(home, {".github/PULL_REQUEST_TEMPLATE.md": "t\n"})
@@ -911,9 +961,23 @@ MUTATIONS = [
     ("workflows: all of .github", "    for path in [p for p in changed if p.startswith(\".github/workflows/\")]:",
      "    for path in [p for p in changed if p.startswith(\".github/\")]:"),
     # Codex review of claude-code-user-config#832, round 3: these two anchored on a line #28 rewrote (STALE since).
-    ("workflows: any added line is hard", "                if held and (yaml_key(line[1:]) in COND_LINE or under_cond(head_lines, at - 1)):",
+    ("workflows: any added line is hard", "                if held and not line[1:].lstrip().startswith(\"#\") and (\n"
+     "                        yaml_key(line[1:]) in COND_LINE or under_cond(head_lines, at - 1)\n"
+     "                        or in_gate_step(head_lines, at - 1) or GATE_WORD.search(line)):",
      "                if held:"),
-    ("workflows: any removed line is hard", "                if GATE_WORD.search(line) or (held and", "                if True or (held and"),
+    ("workflows: any removed line is hard", "                        GATE_WORD.search(line) or (held and",
+     "                        True or (held and"),
+    # Round 4: the gate step's own lines, an added mention of the gate, and comment lines.
+    ("workflows: gate step not read (added)", "                        or in_gate_step(head_lines, at - 1) or GATE_WORD",
+     "                        or GATE_WORD"),
+    ("workflows: gate step not read (removed)", "\n                                                             or in_gate_step(base_lines, old - 1)))):",
+     "))):"),
+    ("workflows: an added mention of the gate is fine", " or GATE_WORD.search(line)):\n                    here.append(f\"{path}: + ",
+     "):\n                    here.append(f\"{path}: + "),
+    ("workflows: removed comments count", "                if not line[1:].lstrip().startswith(\"#\") and (\n                        GATE_WORD",
+     "                if True and (\n                        GATE_WORD"),
+    ("workflows: added comments count", "if held and not line[1:].lstrip().startswith(\"#\") and (",
+     "if held and ("),
     ("workflows: tags not a condition", "\"paths-ignore\", \"tags\", \"tags-ignore\", \"types\", \"on\"})",
      "\"paths-ignore\", \"types\", \"on\"})"),
     ("workflows: quoted keys not read", "        return single.replace(\"''\", \"'\")\n", "        return None\n"),

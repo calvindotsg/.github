@@ -35,8 +35,9 @@ THE RULES. No GitHub review is read: Calvin, 12 Dec 2026 (records c461edcd 09:23
               or changed, or a workflow file that held one is deleted. In such a file, a line added or removed that
               decides whether or when a job runs is hard too: a condition key (if, needs, on, paths, branches, tags,
               types and the like, quoted or not), or any line under an if, needs or trigger filter list
-              (paths-ignore: - 'scripts/**'); a line removed under `on:` too. Other lines, such as a new step, a
-              comment or another job's name, are fine (`workflows-edit`).
+              (paths-ignore: - 'scripts/**'); a line removed under `on:` too; any line in the gate's own step (its
+              `run: |` block, its shell) or added naming the gate. Other lines, such as a new step, another job's
+              name, or a line that is only a comment, are fine (`workflows-edit`).
   Fail, never liftable: each item prints as `blocked: <rule>: <item>`, exit 3. The builder fixes it.
     scan      an added line carries a secret's shape, or an email, phone number or chat id that the base
               tree does not already hold. The hit is named by file, line and kind; its value is never printed.
@@ -150,6 +151,44 @@ def under_cond(lines, i, keys=COND_BLOCK):
             if k == 0:
                 return False
             text, indent = up, k
+    return False
+
+
+def ind(text):
+    return len(text) - len(text.lstrip())
+
+
+def list_key(lines, j):
+    """The key whose list holds the item on line j: indented less, or (YAML allows it) at the same indent."""
+    k = ind(lines[j])
+    for up in reversed(lines[:j]):
+        if not up.strip() or up.lstrip().startswith("#"):
+            continue
+        if ind(up) < k or (ind(up) == k and not up.lstrip().startswith("-")):
+            return yaml_key(up)
+    return None
+
+
+def in_gate_step(lines, i):
+    """Does line i (0-based) of a workflow sit inside a step (an item of a `steps:` list) whose text names the gate?
+    Codex review of claude-code-user-config#832, round 4 (P1): `exit 0` added just before ./gate in the step's
+    `run: |` block leaves the ./gate line as it was, but the gate never runs; so does a new `shell:` on that step."""
+    if not 0 <= i < len(lines) or not lines[i].strip():
+        return False
+    low = ind(lines[i]) + (1 if lines[i].lstrip().startswith("- ") else 0)
+    for j in range(i, -1, -1):
+        up = lines[j]
+        if not up.strip() or up.lstrip().startswith("#"):
+            continue
+        k = ind(up)
+        if k < low and up.lstrip().startswith("- ") and list_key(lines, j) == "steps":
+            end = j + 1
+            while end < len(lines) and (not lines[end].strip() or ind(lines[end]) > k):
+                end += 1
+            return any(GATE_WORD.search(x) for x in lines[j:end] if not x.lstrip().startswith("#"))
+        low = min(low, k)
+        if k == 0:
+            return False
     return False
 
 
@@ -427,15 +466,22 @@ def config_safety(base: str, changed: list) -> list:
             elif hunk and line.startswith("-"):
                 # Codex review of #832, round 3 (P2): a removed line is hard only when it names the gate or decides
                 # whether or when it runs (a condition key, or a line under one or under `on:`); a comment or another
-                # job's name removed in the gate's file stays advisory.
-                if GATE_WORD.search(line) or (held and (yaml_key(line[1:]) in COND_LINE
-                                                        or under_cond(base_lines, old - 1, COND_BLOCK_ON))):
+                # job's name removed in the gate's file stays advisory. Round 4: a line in the gate's own step is
+                # hard (its run block, its shell), and a line that is only a comment never is.
+                if not line[1:].lstrip().startswith("#") and (
+                        GATE_WORD.search(line) or (held and (yaml_key(line[1:]) in COND_LINE
+                                                             or under_cond(base_lines, old - 1, COND_BLOCK_ON)
+                                                             or in_gate_step(base_lines, old - 1)))):
                     here.append(f"{path}: {line[1:].strip()[:80]}")
                 old += 1
             elif hunk and line.startswith("+"):
                 # Codex review of #832: `if: always()` -> `if: false` leaves ./gate untouched but stops it running.
                 # Round 2: so does an entry added under a filter list the base already had (paths-ignore, needs).
-                if held and (yaml_key(line[1:]) in COND_LINE or under_cond(head_lines, at - 1)):
+                # Round 4 (P1): so does `exit 0` added in the gate step's run block; a line added that names the gate
+                # (a step that rewrites ./gate) is hard too. A comment line is not.
+                if held and not line[1:].lstrip().startswith("#") and (
+                        yaml_key(line[1:]) in COND_LINE or under_cond(head_lines, at - 1)
+                        or in_gate_step(head_lines, at - 1) or GATE_WORD.search(line)):
                     here.append(f"{path}: + {line[1:].strip()[:80]}")
                 at += 1
         lost += here
