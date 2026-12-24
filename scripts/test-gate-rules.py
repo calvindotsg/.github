@@ -431,6 +431,8 @@ def run_suite(tool: Path) -> None:
         p = r.run(repo, b)
         check("HARD workflows: the gate step edited", "hard: workflows: .github/workflows/gate.yml: - run: ./gate" in p.stdout
               and p.returncode == 1, p.stdout)
+        check("HARD workflows: ...and a file with a hard line is not also flagged as an advisory edit (.github#32)",
+              flags(p) == "flags=none" and "rule workflows-edit: 0 hit(s)" in p.stdout, p.stdout)
         repo, b = r.repo(home, {}, delete=(".github/workflows/gate.yml",))
         p = r.run(repo, b)
         check("HARD workflows: the gate workflow file deleted", "hard: workflows: .github/workflows/gate.yml: " in p.stdout
@@ -491,7 +493,9 @@ def run_suite(tool: Path) -> None:
         repo, b = r.repo(home, {".github/workflows/new.yml": "on: push\n"})
         check("a new workflow is a flag", "flags=CI workflow changed (.github/workflows/new.yml)" in allr(r.run(repo, b)))
         repo, b = r.repo(home, {".github/PULL_REQUEST_TEMPLATE.md": "t\n"})
-        check("GREEN workflows: other .github files", last(r.run(repo, b)) == "needs-calvin=none review=not-asked")
+        p = r.run(repo, b)
+        check("GREEN workflows: other .github files", last(p) == "needs-calvin=none review=not-asked")
+        check("GREEN workflows: ...and they raise no workflow flag (.github#32)", flags(p) == "flags=none", p.stdout)
         p = r.run(*r.repo(home, {"notes.md": "n3\n"}))
         check("every config-safety rule prints its line",
               all(f"rule {n}: 0 hit(s)" in p.stdout for n in ("settings", "gitignore", "guards", "gatefile", "rulesfile",
