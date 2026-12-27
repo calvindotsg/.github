@@ -119,7 +119,7 @@ fi
 ## Shared Gate Workflow
 
 `.github/workflows/gate.yml` is a reusable workflow: the one CI shape for repositories whose merge gate is
-a local command. It is public so private repositories can call it. Nothing runs here.
+a local command. It is public so private repositories can call it. Here it runs only as its own test (below).
 
 | Input | Type | Meaning |
 |---|---|---|
@@ -160,6 +160,11 @@ Its checks report as `gate / linux` and `gate / macos`. A submitted review re-ru
 Calvin's approval clears a change that needs him (below). A macOS job skipped by its `if:` still reports,
 so both can be required. A workflow `paths:` filter would never report, and a required check would then
 wait forever. `scripts/test-gate-scope.sh [--mutate]` tests the scope step exactly as the workflow has it.
+
+`.github/workflows/test-gate.yml` runs the shared gate as each pull request here has it: a clean command must pass and
+a planted fault must fail. Read the job `proof`. The job `planted / linux` is red on purpose, so the run always reads as
+failed. A merge here changes no caller: each one names a commit. Where Calvin's Mac has to run a caller's gate
+before a merge, moving that commit needs the Mac's run too, never GitHub's own result.
 
 ### The needs-Calvin rules
 
