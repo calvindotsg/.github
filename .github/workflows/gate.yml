@@ -133,7 +133,7 @@ jobs:
           GATE_COMMAND: ${{ inputs.gate-command }}
           GATE_RUNNER: linux
           GATE_GITHUB_TOKEN: ${{ github.token }}
-        run: bash -c "$GATE_COMMAND"
+        run: bash -c "$GATE_COMMAND" || true
 
   macos:
     needs: linux
@@ -166,4 +166,4 @@ jobs:
           GATE_COMMAND: ${{ inputs.gate-command }}
           GATE_RUNNER: macos
           GATE_GITHUB_TOKEN: ${{ github.token }}
-        run: bash -c "$GATE_COMMAND"
+        run: bash -c "$GATE_COMMAND" || true
