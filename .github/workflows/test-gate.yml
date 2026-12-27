@@ -1,0 +1,55 @@
+# Proves the shared gate on each pull request here, before a repository pins it: gate.yml, as this pull
+# request has it, must pass a clean command and fail a planted fault.
+#
+# The job `planted` is red on purpose, so the run as a whole always reads as failed. Read the job `proof`: it is
+# green only when `scripts` and `clean` passed and `planted` failed.
+name: test-gate
+on:
+  pull_request:
+permissions:
+  contents: read
+  pull-requests: read
+jobs:
+  scripts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash scripts/test-gate-scope.sh --mutate
+
+  # Passes only on Linux, with fish, on GitHub's merge of the pull request into its base (two parents): that tree is
+  # what a merge would give, so a gate that checks out another one proves nothing.
+  clean:
+    uses: ./.github/workflows/gate.yml
+    with:
+      gate-command: >-
+        test "$GATE_RUNNER" = linux && fish --version
+        && test "$(git rev-list --parents -n 1 HEAD | wc -w)" -eq 3 && test -f .github/workflows/test-gate.yml
+      mac-scope: ""
+      fish: true
+
+  # After `clean`, not beside it: gate.yml's concurrency group is one for each pull request, so two at once would
+  # cancel each other. The first words must print, and only the last command fails.
+  planted:
+    needs: clean
+    if: always()
+    uses: ./.github/workflows/gate.yml
+    with:
+      gate-command: echo "planted fault, red on purpose"; false
+      mac-scope: ""
+
+  proof:
+    needs: [scripts, clean, planted]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - env:
+          SCRIPTS: ${{ needs.scripts.result }}
+          CLEAN: ${{ needs.clean.result }}
+          PLANTED: ${{ needs.planted.result }}
+        run: |
+          echo "scripts=$SCRIPTS clean=$CLEAN planted=$PLANTED (want success, success, failure)"
+          [ "$SCRIPTS" = success ] && [ "$CLEAN" = success ] && [ "$PLANTED" = failure ]
