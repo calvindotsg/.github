@@ -362,6 +362,8 @@ def run_suite(tool: Path) -> None:
                  {"bin/history-check": "x\n"}, ".gitignore"),
                 ("...with a leading slash, `session` and `token` in its name", "!/bin/session-token.op",
                  {"bin/session-token.op": "x\n"}, ".gitignore"),
+                ("...a tool whose name ends in -history", "!bin/cpu-history", {"bin/cpu-history": "x\n"}, ".gitignore"),
+                ("...a script named for the tokens it rotates", "!bin/rotate-tokens.py", {"bin/rotate-tokens.py": "x\n"}, ".gitignore"),
                 ("...from a nested .gitignore", "!/history-check", {"sub/history-check": "x\n"}, "sub/.gitignore")):
             for args in ((), BLOCK):
                 p = ig(line, files, where, args)
@@ -383,6 +385,19 @@ def run_suite(tool: Path) -> None:
                 ("...a dotenv", "!bin/.env.local", {"bin/.env.local": "x\n"}),
                 ("...a key", "!bin/host.pem", {"bin/host.pem": "x\n"}),
                 ("...a shell's history", "!fish/fish_history", {"fish/fish_history": "x\n"}),
+                ("a store by its name, .git-credentials (Codex, #36)", "!/.git-credentials", {".git-credentials": "x\n"}),
+                ("a store by its name, .config/gcloud/application_default_credentials.json (Codex, #36)", "!/.config/gcloud/application_default_credentials.json", {".config/gcloud/application_default_credentials.json": "x\n"}),
+                ("a store by its name, app/client_secret.json (Codex, #36)", "!/app/client_secret.json", {"app/client_secret.json": "x\n"}),
+                ("a store by its name, app/access_tokens.db (Codex, #36)", "!/app/access_tokens.db", {"app/access_tokens.db": "x\n"}),
+                ("a store by its name, app/prod.secrets.yaml (Codex, #36)", "!/app/prod.secrets.yaml", {"app/prod.secrets.yaml": "x\n"}),
+                ("a store by its name, bin/api-token (Codex, #36)", "!/bin/api-token", {"bin/api-token": "x\n"}),
+                ("a store by its name, app/old-credentials.json.bak (Codex, #36)", "!/app/old-credentials.json.bak", {"app/old-credentials.json.bak": "x\n"}),
+                ("a store by its name, .netrc (Codex, #36)", "!/.netrc", {".netrc": "x\n"}),
+                ("a store by its name, _netrc (Codex, #36)", "!/_netrc", {"_netrc": "x\n"}),
+                ("a store by its name, .npmrc (Codex, #36)", "!/.npmrc", {".npmrc": "x\n"}),
+                ("a store by its name, .pypirc (Codex, #36)", "!/.pypirc", {".pypirc": "x\n"}),
+                ("a store by its name, .pgpass (Codex, #36)", "!/.pgpass", {".pgpass": "x\n"}),
+                ("a store by its name, gcloud/legacy_credentials/a.txt (Codex, #36)", "!/gcloud/legacy_credentials/a.txt", {"gcloud/legacy_credentials/a.txt": "x\n"}),
                 ("an added file in a folder of sessions", "!claude/sessions/a.txt", {"claude/sessions/a.txt": "x\n"})):
             p = ig(line, files)
             check(f"RED unignore: {label}", p.returncode == 3 and f"\nblocked: unignore: .gitignore un-ignores {line}\n" in p.stdout
@@ -608,35 +623,22 @@ def run_suite(tool: Path) -> None:
                "      - name: run it\n        run: |\n          echo start\n          ./gate\n  docs:\n"
                "    runs-on: ubuntu-latest\n    steps:\n      - run: make docs\n")
         home_s = dict(home, **{".github/workflows/gate.yml": swf})
-        repo, b = r.repo(home_s, {".github/workflows/gate.yml": swf.replace("          ./gate\n",
-                                                                            "          exit 0\n          ./gate\n")})
-        p = r.run(repo, b)
-        check("HARD workflows: `exit 0` added before ./gate in its run: | block (Codex, #832 round 4)",
-              "hard: workflows: .github/workflows/gate.yml: + exit 0" in p.stdout and p.returncode == 0, p.stdout)
-        repo, b = r.repo(home_s, {".github/workflows/gate.yml": swf.replace("        run: |\n",
-                                                                            "        shell: python {0}\n        run: |\n")})
-        p = r.run(repo, b)
-        check("HARD workflows: ...and a `shell:` added to the gate step",
-              "hard: workflows: .github/workflows/gate.yml: + shell: python {0}" in p.stdout and p.returncode == 0, p.stdout)
-        repo, b = r.repo(home_s, {".github/workflows/gate.yml": swf.replace(
-            "      - uses: actions/checkout@v4\n", "      - uses: actions/checkout@v4\n      - run: printf 'exit 0' > gate\n")})
-        p = r.run(repo, b)
-        check("HARD workflows: ...and a new step that rewrites ./gate", "+ - run: printf 'exit 0' > gate" in p.stdout
-              and p.returncode == 0, p.stdout)
-        repo, b = r.repo(home_s, {".github/workflows/gate.yml": swf.replace("          echo start\n", "")})
-        p = r.run(repo, b)
-        check("HARD workflows: ...and a line removed from the gate step's run block",
-              "hard: workflows: .github/workflows/gate.yml: echo start" in p.stdout and p.returncode == 0, p.stdout)
-        repo, b = r.repo(home_s, {".github/workflows/gate.yml": swf.replace(
-            "    # Run the gate here\n", "    # Run the gate here\n    env:\n      GATE: 'off'\n")})
-        p = r.run(repo, b)
-        check("HARD workflows: ...and a line added outside any step that names the gate",
-              "hard: workflows: .github/workflows/gate.yml: + GATE: 'off'" in p.stdout and p.returncode == 0, p.stdout)
-        repo, b = r.repo(home_s, {".github/workflows/gate.yml": swf.replace("      - run: make docs\n",
-                                                                            "      - run: make docs\n      - run: make more\n")})
-        p = r.run(repo, b)
-        check("HARD workflows: ...and a step added to another job", p.returncode == 0
-              and "hard: workflows: .github/workflows/gate.yml: + - run: make more" in p.stdout, p.stdout)
+        for label, old, new, hit in (
+                ("`exit 0` added before ./gate in its run: | block (Codex, #832 round 4)",
+                 "          ./gate\n", "          exit 0\n          ./gate\n", "+ exit 0"),
+                ("...and a `shell:` added to the gate step",
+                 "        run: |\n", "        shell: python {0}\n        run: |\n", "+ shell: python {0}"),
+                ("...and a new step that rewrites ./gate", "      - uses: actions/checkout@v4\n",
+                 "      - uses: actions/checkout@v4\n      - run: printf 'exit 0' > gate\n", "+ - run: printf 'exit 0' > gate"),
+                ("...and a line removed from the gate step's run block", "          echo start\n", "", "echo start"),
+                ("...and a line added outside any step that names the gate",
+                 "    # Run the gate here\n", "    # Run the gate here\n    env:\n      GATE: 'off'\n", "+ GATE: 'off'"),
+                ("...and a step added to another job",
+                 "      - run: make docs\n", "      - run: make docs\n      - run: make more\n", "+ - run: make more")):
+            repo, b = r.repo(home_s, {".github/workflows/gate.yml": swf.replace(old, new)})
+            p = r.run(repo, b)
+            check(f"HARD workflows: {label}", p.returncode == 0
+                  and f"hard: workflows: .github/workflows/gate.yml: {hit}\n" in p.stdout, p.stdout)
         # P2: a line that is only a comment is never hard, even one that names the gate or sits under on:.
         repo, b = r.repo(home_s, {".github/workflows/gate.yml": swf.replace("    # Run the gate here\n", "")})
         p = r.run(repo, b)
@@ -1042,6 +1044,14 @@ MUTATIONS = [
     ("gitignore: a bare name counts as one file", "    if \"/\" not in pat or pat", "    if pat"),
     ("gitignore: a nested .gitignore read as the root's", "    folder = ignore_file.rpartition(\"/\")[0]", "    folder = \"\""),
     ("gitignore: a credential store of the change's own passes", " and not SECRET_FILE.search(path.rsplit(\"/\", 1)[-1])", ""),
+    ("gitignore: a tool ending in -history is a store", "(^|[._])history$", "(^|[._-])history$"),
+    ("gitignore: a shell's history of the change's own passes", "(^|[._])history$", "(^|[.])history$"),
+    ("gitignore: a prefix hides a store's name", 'r"|[._-](" + SECRET_STORE', 'r"|^(" + SECRET_STORE'),
+    ("gitignore: a second extension hides a store", 'r")$)\\w+)*$"', 'r")$)\\w+)?$"'),
+    ("gitignore: a script counts as a store", 'CODE = r"py|', 'CODE = r"none|'),
+    ("gitignore: a login file of the change's own passes", 'r"|^[._](" + LOGIN_FILE', 'r"|^[._](none" + LOGIN_FILE'),
+    ("gitignore: a login file is no secret word", 'r"|[._](" + LOGIN_FILE', 'r"|[._](none" + LOGIN_FILE'),
+    ("gitignore: a prefix hides a secrets folder", 'SECRET_FOLDER = re.compile(r"(^|[/._-])(', 'SECRET_FOLDER = re.compile(r"(^|/)('),
     ("gitignore: a secrets folder of the change's own passes", " and not SECRET_FOLDER.search(path)", ""),
     ("gitignore: any changed file counts as added", "\"--diff-filter=A\", base", "\"--diff-filter=d\", base"),
     ("unignore: never fires", "        out.append((\"unignore\", opened,", "        out.append((\"unignore\", [],"),

@@ -255,17 +255,27 @@ def rules(base: str, memory: list[str], block_unignore: bool = False) -> list[tu
     return hits
 
 
+# Files a tool keeps a login in, named with a leading `.` (or `_`, on Windows).
+LOGIN_FILE = r"netrc|npmrc|pypirc|pgpass)"
 # Calvin, 25 Nov 2026 10:49:19 SGT (record 5315bcee, "option 2"): with CODEOWNERS emptied, these changes still need
 # him. They live here, in the pinned rules, so a PR to a config repo cannot weaken the check that judges it without
 # also tripping `rulesfile`.
 SECRET_WORDS = re.compile(r"credential|secret|token|passw|auth|cookie|\.env\b|\.pem\b|\.key\b|\.p12\b|id_rsa|id_ed25519"
-                          r"|keychain|1password|settings\.local|session|history|(^|/)state(/|$)|\.jsonl\b", re.I)
+                          r"|keychain|1password|settings\.local|session|history|(^|/)state(/|$)|\.jsonl\b"
+                          r"|[._](" + LOGIN_FILE + r"\b", re.I)
 # A file that holds secrets by its own name, and a folder that does: a `!` line for one is flagged even when the same
 # change adds the file. Any other file the change adds passes, whatever words its name holds (Calvin, 28 Dec 2026, on
-# terminal-config#306: `!bin/history-check` had read as a secret path).
-SECRET_FILE = re.compile(r"^\.env|\.(env|pem|key|p12|jsonl)$|^id_(rsa|ed25519)|settings\.local|(^|[._-])history$"
-                         r"|^\.?(credentials?|secrets?|tokens?|auth|cookies?|sessions?|passwords?)(\.\w+)?$", re.I)
-SECRET_FOLDER = re.compile(r"(^|/)\.?(credentials?|secrets?|tokens?|auth|cookies?|sessions?|history|state|keychains?)/", re.I)
+# terminal-config#306: `!bin/history-check` had read as a secret path). A name counts when a store word is its last part
+# before the extensions, so .git-credentials and application_default_credentials.json do (Codex, #36), and
+# rotate-tokens.py does not: source, text and op:// pointer files (.op) name a store without being one.
+# A shell's history file has `_` or `.` before the word; a tool has `-` (bin/cpu-history).
+SECRET_STORE = r"credentials?|secrets?|tokens?|auth|cookies?|sessions?|passwords?)"
+CODE = r"py|sh|bash|zsh|fish|js|mjs|cjs|ts|tsx|swift|go|rs|rb|md|op"
+SECRET_FILE = re.compile(r"^\.env|\.(env|pem|key|p12|jsonl)$|^id_(rsa|ed25519)|settings\.local|(^|[._])history$"
+                         r"|^\.?(" + SECRET_STORE + r"(\.\w+)?$"
+                         r"|[._-](" + SECRET_STORE + r"(\.(?!(?:" + CODE + r")$)\w+)*$"
+                         r"|^[._](" + LOGIN_FILE + r"$", re.I)
+SECRET_FOLDER = re.compile(r"(^|[/._-])(credentials?|secrets?|tokens?|auth|cookies?|sessions?|history|state|keychains?)/", re.I)
 SCRIPT_REF = re.compile(r"(?:\$HOME|\$\{HOME\}|~)/\.claude/([^\s'\"]+)")
 
 
