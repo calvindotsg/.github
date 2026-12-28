@@ -364,6 +364,9 @@ def run_suite(tool: Path) -> None:
                  {"bin/session-token.op": "x\n"}, ".gitignore"),
                 ("...a tool whose name ends in -history", "!bin/cpu-history", {"bin/cpu-history": "x\n"}, ".gitignore"),
                 ("...a script named for the tokens it rotates", "!bin/rotate-tokens.py", {"bin/rotate-tokens.py": "x\n"}, ".gitignore"),
+                ("...a script whose name starts like a dotenv's (#40)", "!/config/environment.ts", {"config/environment.ts": "x\n"}, ".gitignore"),
+                ("...a type file named for the env (#40)", "!/src/app.env.d.ts", {"src/app.env.d.ts": "x\n"}, ".gitignore"),
+                ("...a script with a store word and two extensions (#40)", "!/src/auth.config.ts", {"src/auth.config.ts": "x\n"}, ".gitignore"),
                 ("...from a nested .gitignore", "!/history-check", {"sub/history-check": "x\n"}, "sub/.gitignore")):
             for args in ((), BLOCK):
                 p = ig(line, files, where, args)
@@ -384,6 +387,10 @@ def run_suite(tool: Path) -> None:
                 ("an added file named as a credential store", "!claude/.credentials.json", {"claude/.credentials.json": "{}\n"}),
                 ("...a dotenv", "!bin/.env.local", {"bin/.env.local": "x\n"}),
                 ("...a key", "!bin/host.pem", {"bin/host.pem": "x\n"}),
+                ("...a key's copy", "!bin/host.pem.bak", {"bin/host.pem.bak": "x\n"}),
+                ("a further extension, production.env.local (#40)", "!/config/production.env.local", {"config/production.env.local": "x\n"}),
+                ("a further extension, prod.env.json (#40)", "!/config/prod.env.json", {"config/prod.env.json": "x\n"}),
+                ("a further extension, secrets.prod.yaml (#40)", "!/config/secrets.prod.yaml", {"config/secrets.prod.yaml": "x\n"}),
                 ("...a shell's history", "!fish/fish_history", {"fish/fish_history": "x\n"}),
                 ("a store by its name, .git-credentials (Codex, #36)", "!/.git-credentials", {".git-credentials": "x\n"}),
                 ("a store by its name, .config/gcloud/application_default_credentials.json (Codex, #36)", "!/.config/gcloud/application_default_credentials.json", {".config/gcloud/application_default_credentials.json": "x\n"}),
@@ -1078,6 +1085,8 @@ MUTATIONS = [
     ("gitignore: a shell's history of the change's own passes", "(^|[._])history$", "(^|[.])history$"),
     ("gitignore: a prefix hides a store's name", 'r"|[._-](" + SECRET_STORE', 'r"|^(" + SECRET_STORE'),
     ("gitignore: a second extension hides a store", 'r")$)\\w+)*$"', 'r")$)\\w+)?$"'),
+    ("gitignore: a further extension hides a dotenv", 'jsonl)" + MORE', 'jsonl)$"'),
+    ("gitignore: a second extension hides a bare store", '(\\.\\w+$|" + MORE + r")"', '(\\.\\w+)?$"'),
     ("gitignore: a script counts as a store", 'CODE = r"py|', 'CODE = r"none|'),
     ("gitignore: a login file of the change's own passes", 'r"|^[._](" + LOGIN_FILE', 'r"|^[._](none" + LOGIN_FILE'),
     ("gitignore: a login file is no secret word", 'r"|[._](" + LOGIN_FILE', 'r"|[._](none" + LOGIN_FILE'),
