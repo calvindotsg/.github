@@ -273,9 +273,13 @@ SECRET_WORDS = re.compile(r"credential|secret|token|passw|auth|cookie|\.env\b|\.
 # A shell's history file has `_` or `.` before the word; a tool has `-` (bin/cpu-history).
 SECRET_STORE = r"credentials?|secrets?|tokens?|auth|cookies?|sessions?|passwords?)"
 CODE = r"py|sh|bash|zsh|fish|js|mjs|cjs|ts|tsx|swift|go|rs|rb|md|op"
-SECRET_FILE = re.compile(r"^\.env|\.(env|pem|key|p12|jsonl)$|^id_(rsa|ed25519)|settings\.local|(^|[._])history$"
-                         r"|^\.?(" + SECRET_STORE + r"(\.\w+)?$"
-                         r"|[._-](" + SECRET_STORE + r"(\.(?!(?:" + CODE + r")$)\w+)*$"
+# Any further extensions, unless the last one is code: production.env.local and secrets.prod.yaml hold secrets, and
+# app.env.d.ts does not (#40).
+MORE = r"(\.(?!(?:" + CODE + r")$)\w+)*$"
+SECRET_FILE = re.compile(r"^\.env|^id_(rsa|ed25519)|settings\.local|(^|[._])history$"
+                         r"|\.(env|pem|key|p12|jsonl)" + MORE +
+                         r"|^\.?(" + SECRET_STORE + r"(\.\w+$|" + MORE + r")"
+                         r"|[._-](" + SECRET_STORE + MORE +
                          r"|^[._](" + LOGIN_FILE + r"$", re.I)
 SECRET_FOLDER = re.compile(r"(^|[/._-])(credentials?|secrets?|tokens?|auth|cookies?|sessions?|history|state|keychains?)/", re.I)
 SCRIPT_REF = re.compile(r"(?:\$HOME|\$\{HOME\}|~)/\.claude/([^\s'\"]+)")
