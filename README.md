@@ -198,7 +198,7 @@ orchestrator's merge step puts the reason in his next brief:
 **Blocked** prints as `blocked:` lines and exits 3. No approval clears it; the builder fixes the change:
 
 - `scan`: an added line has a secret's shape, or an email, phone number or chat id the base tree does not hold.
-  No rule quotes a changed line from a file that holds a secret's shape: CI would print the secret.
+  No rule quotes a changed line from a file that holds one of these: CI would print it.
 - `guards`: a script that a hook or the `statusLine` runs changes without its test (a test file beside it named for
   it, else any test file beside it).
 - `unignore`: with `--block-unignore` only. The `!` lines that `gitignore` would flag fail instead. A repository whose
