@@ -87,6 +87,7 @@ if __name__ == "__main__" and sys.path and not sys.flags.isolated and not getatt
     del sys.path[0]
 
 import fnmatch  # noqa: E402 (after the path is fixed)
+import functools  # noqa: E402
 import importlib.machinery  # noqa: E402
 import json  # noqa: E402
 import os  # noqa: E402
@@ -248,6 +249,7 @@ def rules(base: str, memory: list[str], block_unignore: bool = False) -> list[tu
 
     changed = [p for p in git("diff", "--name-only", "-z", "--no-renames", base, "HEAD").split("\0") if p]
     for name, found_here, reason in config_safety(base, changed, block_unignore):
+        found_here = [quiet(base, f, changed) for f in found_here]
         print(f"rule {name}: {len(found_here)} hit(s)" + "".join(f"\n  {f}" for f in found_here[:20]))
         if found_here:
             hits.append((name, f"{reason} ({', '.join(found_here[:3])})"))
@@ -285,6 +287,20 @@ def show(rev: str, path: str):
         return git("show", f"{rev}:{path}")
     except RuntimeError:
         return None
+
+
+@functools.lru_cache(maxsize=None)
+def holds_secret(base: str, path: str) -> bool:
+    return any(rx.search(show(rev, path) or "") for rev in (base, "HEAD") for _, rx in SECRETS)
+
+
+def quiet(base: str, item: str, changed: list) -> str:
+    """The item, without the changed line it quotes when that line's file holds a secret's shape before or after the
+    change: CI prints it. The whole file counts, as a key's later lines and a token cut at 80 characters match no shape."""
+    path = max((p for p in changed if item.startswith((p + ": ", p + " "))), key=len, default="")
+    if path and holds_secret(base, path):
+        return f"{path}: text not shown, as the file holds a secret's shape"
+    return item
 
 
 def claude_settings(text):

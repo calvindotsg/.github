@@ -466,6 +466,23 @@ def run_suite(tool: Path) -> None:
         check("a blocked rule wins over a hard one (exit 3), and both are named", p.returncode == 3
               and "\nhard: settings: " in p.stdout and "\nblocked: scan: " in p.stdout, p.stdout)
 
+        # Codex on terminal-config#309: a rule that prints a changed line printed the secret in it, into the CI log.
+        flow = ".github/workflows/gate.yml"
+        old = {**home, "gate": home["gate"] + "T=" + FAKE_SECRET + "\n",
+               "settings.json": cfg(deny=("Bash(sudo *)", "Bash(x " + FAKE_SECRET + ")"))}
+        pem = "-----BEGIN " + "PRIVATE KEY-----\n" + "MIIfake0" * 8 + "\n"
+        for what, before, change, code, rule, secret in (
+                ("a token added to the gate's workflow", home, {flow: home[flow] + "env: {T: " + FAKE_SECRET + "}\n"}, 3, "workflows", "ghp_"),
+                ("...one that the 80-character cut splits", home, {flow: home[flow] + "k: " + "x" * 60 + " " + FAKE_SECRET + "\n"}, 3, "workflows", "ghp_"),
+                ("...the lines under a private key's first", home, {flow: home[flow] + pem}, 3, "workflows", "MIIfake0"),
+                ("a token removed from ./gate", old, {"gate": home["gate"]}, 0, "gatefile", "ghp_"),
+                ("a token in a lost deny rule", old, {"settings.json": cfg(deny=("Bash(sudo *)",))}, 1, "settings", "ghp_")):
+            repo, b = r.repo(before, change)
+            p = r.run(repo, b)
+            check(f"RED quiet: {what} is named by its file, never printed", p.returncode == code
+                  and secret not in p.stdout + p.stderr and f"\nhard: {rule}: " in p.stdout
+                  and "text not shown, as the file holds a secret's shape" in last(p), p.stdout + p.stderr)
+
         repo, b = r.repo(home, {"gate": 'check "a" x\ncheck "b" y2\n'})
         check("RED gatefile: a changed check line", "gate line removed or changed (gate: check \"b\" y)" in allr(r.run(repo, b)))
         repo, b = r.repo(home, {"gate": 'check "a" x\n'})
@@ -994,6 +1011,10 @@ MUTATIONS = [
      "            if not hunk or line.startswith(\"@\"):"),
     ("the secret value printed", "                    found.append(f\"{path}:{n} {kind}\")",
      "                    found.append(f\"{path}:{n} {kind} {text}\")"),
+    ("a changed line printed with the secret in it", "        found_here = [quiet(base, f, changed) for f in found_here]\n", ""),
+    ("quiet: a removed secret printed", 'for rev in (base, "HEAD")', 'for rev in ("HEAD",)'),
+    ("quiet: an added secret printed", 'for rev in (base, "HEAD")', "for rev in (base,)"),
+    ("quiet: every line withheld", "    if path and holds_secret(base, path):", "    if path:"),
     ("renames detected", "\"-z\", \"--no-renames\", \"--diff-filter=D\"", "\"-z\", \"--find-renames\", \"--diff-filter=D\""),
     ("secrets excused like identifiers", "                if rx.search(text):\n                    found",
      "                if rx.search(text) and not in_base(base, rx.search(text).group(0)):\n                    found"),
