@@ -403,6 +403,9 @@ def run_suite(tool: Path) -> None:
                     "secrets-prod/db.toml", "auth-prod/db.toml", "mySecrets/db.plist", "zsh_history.toml", "1password.toml")),
                 *((f"a folder of secrets, {n}", f"!/config/{n}", {f"config/{n}": "x\n"}) for n in (
                     "passwords/export", "secrets-prod/db", "tokens.d/main.py")),
+                *((f"a store no other case covers, {n} (#45)", f"!/config/{n}", {f"config/{n}": "x\n"}) for n in (
+                    "aws/credentials", "app/secrets.py", "app/access_token", "secrets_prod/db", "shell/bash-history-2026.toml",
+                    "app/.env.sh", "ssh/id_rsa", "ssh/id_ed25519", "claude/settings.local.md", "auth/db", "cookies/db", "sessions/db", "state/db", "keychains/db", "history/db")),
                 ("...a shell's history", "!fish/fish_history", {"fish/fish_history": "x\n"}),
                 ("a store by its name, .git-credentials (Codex, #36)", "!/.git-credentials", {".git-credentials": "x\n"}),
                 ("a store by its name, .config/gcloud/application_default_credentials.json (Codex, #36)", "!/.config/gcloud/application_default_credentials.json", {".config/gcloud/application_default_credentials.json": "x\n"}),
@@ -1110,6 +1113,10 @@ MUTATIONS = [
     ("gitignore: a tool's -history is a secret word", '|(?<=[a-z0-9])-history(?=\\.\\w+$)"', '"'),
     ("gitignore: a shell's _history.toml is fine", "(?<=[a-z0-9])-history", "(?<=[a-z0-9])[_-]history"),
     ("gitignore: a passwords folder is no folder of secrets", "cookies?|passwords?)([._-]", "cookies?)([._-]"),
+    ("gitignore: a bare store name of the change's own passes", 'r"|^\\.?(" + SECRET_STORE + r"(\\.\\w+)?$"', 'r""'),
+    ("gitignore: a `_` hides a store's name", 'r"|[._-](" + SECRET_STORE', 'r"|[.-](" + SECRET_STORE'),
+    ('gitignore: a `_` suffix hides a secrets folder', 'passwords?)([._-][^/]*)?)/', 'passwords?)([.-][^/]*)?)/'),
+    ('gitignore: -history counts anywhere in a name', '-history(?=\\.\\w+$)', '-history'),
     ("gitignore: a suffix hides a secrets folder", "passwords?)([._-][^/]*)?)/", "passwords?))/"),
     ("gitignore: a script counts as a store", 'CODE = r"py|', 'CODE = r"none|'),
     ("gitignore: a login file of the change's own passes", 'r"|^[._](" + LOGIN_FILE', 'r"|^[._](none" + LOGIN_FILE'),
