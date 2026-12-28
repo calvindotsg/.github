@@ -41,9 +41,9 @@ def check(label: str, ok: bool, detail: str = "") -> None:
         print(f"  ok   {label}")
     else:
         FAILS.append(label)
+        print(f"  FAIL {label}" + (f"\n       got: {detail[:600]}" if detail else ""))
         if FIRST:
             raise FirstFail(label)
-        print(f"  FAIL {label}" + (f"\n       got: {detail[:600]}" if detail else ""))
 
 
 class Rig:
