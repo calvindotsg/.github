@@ -23,7 +23,8 @@ THE RULES. No GitHub review is read: Calvin, 12 Dec 2026 (records c461edcd 09:23
     gitignore a .gitignore change un-ignores: it adds a `!` line that names a secret-bearing path (credentials,
               tokens, keys, sessions, state) or opens a whole tree (`/**`, `/*`), or it removes an ignore line. A `!`
               line that names one file this same change adds is fine (`!bin/history-check`: a word in a file's own
-              name is no secret), unless the file is named as a credential store or sits in a folder of secrets.
+              name is no secret) when the name has no extension or a safe one (SAFE_NAME), unless the file is named
+              as a credential store or sits in a folder of secrets.
     workflows-edit  any change under .github/workflows/ that is not a `workflows` hit below (additions included)
   For his eyes, never blocking: each item prints as `hard: <rule>: <item>` and in `needs-calvin=`, exit 0, so the gate
   stays green. merge-green reads the reason and puts a "for your eyes" line in his next brief (his 2024cafa: a workflow
@@ -251,6 +252,9 @@ def rules(base: str, memory: list[str], block_unignore: bool = False) -> list[tu
     for name, found_here, reason in config_safety(base, changed, block_unignore):
         found_here = [quiet(base, f, changed) for f in found_here]
         print(f"rule {name}: {len(found_here)} hit(s)" + "".join(f"\n  {f}" for f in found_here[:20]))
+        if any(" un-ignores " in f for f in found_here):
+            print("  A new file that holds no secret: rename it, or use a listed ending. Its `!` line names that one file with a `/`"
+                  f" in it, and the name has no dot or ends in .{CODE.replace('|', ' .')} .toml .plist")
         if found_here:
             hits.append((name, f"{reason} ({', '.join(found_here[:3])})"))
             ITEMS.extend((name, f) for f in found_here)
@@ -266,16 +270,19 @@ SECRET_WORDS = re.compile(r"credential|secret|token|passw|auth|cookie|\.env\b|\.
                           r"|keychain|1password|settings\.local|session|history|(^|/)state(/|$)|\.jsonl\b"
                           r"|[._](" + LOGIN_FILE + r"\b", re.I)
 # A file that holds secrets by its own name, and a folder that does: a `!` line for one is flagged even when the same
-# change adds the file. Any other file the change adds passes, whatever words its name holds (Calvin, 28 Dec 2026, on
-# terminal-config#306: `!bin/history-check` had read as a secret path). A name counts when a store word is its last part
-# before the extensions, so .git-credentials and application_default_credentials.json do (Codex, #36), and
-# rotate-tokens.py does not: source, text and op:// pointer files (.op) name a store without being one.
+# change adds the file (Calvin, 28 Dec 2026, on terminal-config#306: `!bin/history-check` had read as a secret path, and
+# a word in a tool's name is no secret). A name counts when a store word is its last part before the extensions, so
+# .git-credentials and application_default_credentials.json do (Codex, #36), and rotate-tokens.py does not: source,
+# text and op:// pointer files (.op) name a store without being one.
 # A shell's history file has `_` or `.` before the word; a tool has `-` (bin/cpu-history).
 SECRET_STORE = r"credentials?|secrets?|tokens?|auth|cookies?|sessions?|passwords?)"
 CODE = r"py|sh|bash|zsh|fish|js|mjs|cjs|ts|tsx|swift|go|rs|rb|md|op"
-# Any further extensions, unless the last one is code: production.env.local and secrets.prod.yaml hold secrets, and
-# app.env.d.ts does not (#40).
-MORE = r"(\.(?!(?:" + CODE + r")$)\w+)*$"
+# The names a new file's own `!` line may have: no dot at all, or one of these endings. A list of bad names kept missing
+# one (production.env.local, host.pem.bak-1101, login.keychain-db, .zsh_history.bak: #40, #42), so any other ending is
+# flagged when the line holds a secret word.
+SAFE_NAME = re.compile(r"^[^.]+$|\.(" + CODE + r"|toml|plist)$", re.I)
+# Any further extensions, unless the last one is code: secrets.prod.toml holds secrets, and app.env.d.ts does not.
+MORE = r"(\.(?!(?:.*\.)?(?:" + CODE + r")$).*)?$"
 SECRET_FILE = re.compile(r"^\.env|^id_(rsa|ed25519)|settings\.local|(^|[._])history$"
                          r"|\.(env|pem|key|p12|jsonl)" + MORE +
                          r"|^\.?(" + SECRET_STORE + r"(\.\w+$|" + MORE + r")"
@@ -334,14 +341,15 @@ def guard_paths(commands) -> set:
 
 
 def own_new_file(ignore_file: str, rule: str, added: set) -> bool:
-    """Does this `!` line name exactly one file that the change itself adds, and no store of secrets? A pattern that can
-    match anything else (a wildcard, a folder, a bare name that matches at any depth) does not count."""
+    """Does this `!` line name exactly one file that the change itself adds, with a safe ending and no store of secrets?
+    A pattern that can match anything else (a wildcard, a folder, a bare name that matches at any depth) does not count."""
     pat = rule[1:]
     if "/" not in pat or pat.endswith("/") or re.search(r"[*?\[\\]", pat):
         return False
     folder = ignore_file.rpartition("/")[0]
     path = (folder + "/" if folder else "") + pat.lstrip("/")
-    return path in added and not SECRET_FOLDER.search(path) and not SECRET_FILE.search(path.rsplit("/", 1)[-1])
+    name = path.rsplit("/", 1)[-1]
+    return path in added and not SECRET_FOLDER.search(path) and bool(SAFE_NAME.search(name)) and not SECRET_FILE.search(name)
 
 
 def norm(name: str) -> str:

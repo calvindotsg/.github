@@ -367,6 +367,8 @@ def run_suite(tool: Path) -> None:
                 ("...a script whose name starts like a dotenv's (#40)", "!/config/environment.ts", {"config/environment.ts": "x\n"}, ".gitignore"),
                 ("...a type file named for the env (#40)", "!/src/app.env.d.ts", {"src/app.env.d.ts": "x\n"}, ".gitignore"),
                 ("...a script with a store word and two extensions (#40)", "!/src/auth.config.ts", {"src/auth.config.ts": "x\n"}, ".gitignore"),
+                ("...a tool's settings, .toml", "!/1Password/ssh/agent.toml", {"1Password/ssh/agent.toml": "x\n"}, ".gitignore"),
+                ("...a launchd job, .plist", "!/launchd/sg.calvin.cpu-history.plist", {"launchd/sg.calvin.cpu-history.plist": "x\n"}, ".gitignore"),
                 ("...from a nested .gitignore", "!/history-check", {"sub/history-check": "x\n"}, "sub/.gitignore")):
             for args in ((), BLOCK):
                 p = ig(line, files, where, args)
@@ -388,9 +390,13 @@ def run_suite(tool: Path) -> None:
                 ("...a dotenv", "!bin/.env.local", {"bin/.env.local": "x\n"}),
                 ("...a key", "!bin/host.pem", {"bin/host.pem": "x\n"}),
                 ("...a key's copy", "!bin/host.pem.bak", {"bin/host.pem.bak": "x\n"}),
-                ("a further extension, production.env.local (#40)", "!/config/production.env.local", {"config/production.env.local": "x\n"}),
-                ("a further extension, prod.env.json (#40)", "!/config/prod.env.json", {"config/prod.env.json": "x\n"}),
-                ("a further extension, secrets.prod.yaml (#40)", "!/config/secrets.prod.yaml", {"config/secrets.prod.yaml": "x\n"}),
+                *((f"no safe ending, {n} (#40, #42)", f"!/config/{n}", {f"config/{n}": "x\n"}) for n in (
+                    "production.env.local", "prod.env.json", "secrets.prod.yaml", "production.env.us-east-1", "secrets.prod-us.yaml",
+                    "login.keychain-db", ".zsh_history.bak", "fish_history.old", "scores.jsonl.bak-1101", "production.env.bak-1101",
+                    "host.pem.bak-20261228", "credentials.us-east-1.json",
+                    "cpu_history.json")),   # the last holds no secret: flagged on purpose, as its ending can hold one
+                *((f"a safe ending on a store's name, {n}", f"!/config/{n}", {f"config/{n}": "x\n"}) for n in (
+                    "prod.env.toml", "secrets.prod-us.toml", "client_secret.prod.plist")),
                 ("...a shell's history", "!fish/fish_history", {"fish/fish_history": "x\n"}),
                 ("a store by its name, .git-credentials (Codex, #36)", "!/.git-credentials", {".git-credentials": "x\n"}),
                 ("a store by its name, .config/gcloud/application_default_credentials.json (Codex, #36)", "!/.config/gcloud/application_default_credentials.json", {".config/gcloud/application_default_credentials.json": "x\n"}),
@@ -404,13 +410,13 @@ def run_suite(tool: Path) -> None:
                 ("a store by its name, .npmrc (Codex, #36)", "!/.npmrc", {".npmrc": "x\n"}),
                 ("a store by its name, .pypirc (Codex, #36)", "!/.pypirc", {".pypirc": "x\n"}),
                 ("a store by its name, .pgpass (Codex, #36)", "!/.pgpass", {".pgpass": "x\n"}),
-                ("a store by its name, gcloud/legacy_credentials/a.txt (Codex, #36)", "!/gcloud/legacy_credentials/a.txt", {"gcloud/legacy_credentials/a.txt": "x\n"}),
-                ("an added file in a folder of sessions", "!claude/sessions/a.txt", {"claude/sessions/a.txt": "x\n"})):
+                ("a store by its name, gcloud/legacy_credentials/a.py (Codex, #36)", "!/gcloud/legacy_credentials/a.py", {"gcloud/legacy_credentials/a.py": "x\n"}),
+                ("an added file in a folder of sessions", "!claude/sessions/a.py", {"claude/sessions/a.py": "x\n"})):
             p = ig(line, files)
-            check(f"RED unignore: {label}", p.returncode == 3 and f"\nblocked: unignore: .gitignore un-ignores {line}\n" in p.stdout
+            check(f"RED unignore: {label}", p.returncode == 3 and "rename it, or use a listed ending" in p.stdout and f"\nblocked: unignore: .gitignore un-ignores {line}\n" in p.stdout
                   and flags(p) == "flags=none" and last(p) == "needs-calvin=none review=not-asked", p.stdout)
             p = ig(line, files, args=())
-            check("...and without --block-unignore it is a flag, exit 0", p.returncode == 0
+            check("...and without --block-unignore it is a flag, exit 0", p.returncode == 0 and "rename it, or use a listed ending" in p.stdout
                   and f".gitignore un-ignores {line}" in flags(p) and "blocked:" not in p.stdout, p.stdout)
         p = ig("!bin/history-check", {"bin/history-check": "token=" + FAKE_SECRET + "\n"})
         check("RED scan: an own new file still has its content scanned", p.returncode == 3 and "blocked: scan: " in p.stdout
@@ -418,7 +424,8 @@ def run_suite(tool: Path) -> None:
         repo, b = r.repo(home, {".gitignore": "/tmp/\n!/settings.json\n"})
         p = r.run(repo, b, args=BLOCK)
         check("GREEN unignore: a dropped ignore line stays a flag with --block-unignore", p.returncode == 0
-              and "drops the ignore /skills/synced/" in flags(p) and "rule unignore: 0 hit(s)" in p.stdout, p.stdout)
+              and "drops the ignore /skills/synced/" in flags(p) and "rule unignore: 0 hit(s)" in p.stdout
+              and "rename it" not in p.stdout, p.stdout)
         many = "".join(f"!secret{n}/\n" for n in range(25))
         repo, b = r.repo(wl, {".gitignore": wl[".gitignore"] + many})
         check("RED unignore: every hit is listed, past the 20 a rule line shows",
@@ -1080,11 +1087,16 @@ MUTATIONS = [
     ("gitignore: a wildcard counts as one file", " or re.search(r\"[*?\\[\\\\]\", pat):", ":"),
     ("gitignore: a bare name counts as one file", "    if \"/\" not in pat or pat", "    if pat"),
     ("gitignore: a nested .gitignore read as the root's", "    folder = ignore_file.rpartition(\"/\")[0]", "    folder = \"\""),
-    ("gitignore: a credential store of the change's own passes", " and not SECRET_FILE.search(path.rsplit(\"/\", 1)[-1])", ""),
+    ("gitignore: a credential store of the change's own passes", " and not SECRET_FILE.search(name)", ""),
+    ("gitignore: any ending of a new file is safe", " and bool(SAFE_NAME.search(name))", ""),
+    ("gitignore: a .toml is not safe", "|toml|plist)$", "|plist)$"),
+    ("gitignore: a .plist is not safe", "|toml|plist)$", "|toml)$"),
+    ("gitignore: no word on how to fix the line", "        if any(\" un-ignores \" in f for f in found_here):", "        if False:"),
+    ("gitignore: the fix shown for a dropped line too", "        if any(\" un-ignores \" in f for f in found_here):", "        if found_here:"),
     ("gitignore: a tool ending in -history is a store", "(^|[._])history$", "(^|[._-])history$"),
     ("gitignore: a shell's history of the change's own passes", "(^|[._])history$", "(^|[.])history$"),
     ("gitignore: a prefix hides a store's name", 'r"|[._-](" + SECRET_STORE', 'r"|^(" + SECRET_STORE'),
-    ("gitignore: a second extension hides a store", 'r")$)\\w+)*$"', 'r")$)\\w+)?$"'),
+    ("gitignore: a second extension hides a store", 'r")$).*)?$"', 'r")$)[^.]*)?$"'),
     ("gitignore: a further extension hides a dotenv", 'jsonl)" + MORE', 'jsonl)$"'),
     ("gitignore: a second extension hides a bare store", '(\\.\\w+$|" + MORE + r")"', '(\\.\\w+)?$"'),
     ("gitignore: a script counts as a store", 'CODE = r"py|', 'CODE = r"none|'),
