@@ -177,8 +177,8 @@ things.
 - `deleted`: a tracked file is deleted.
 - `memory`: over 20 memory files change.
 - `gitignore`: a `!` line names a secret-looking path or opens a whole tree (`/**`, `/*`), or an ignore line is
-  removed. A `!` line for one file the same change adds is fine, unless the file is named as a credential store or
-  sits in a folder of secrets.
+  removed. A `!` line for one file the same change adds is fine when its name has no dot, or ends as code, `.toml` or
+  `.plist`. A file named as a credential store, or in a folder of secrets, is never fine. The log says how to fix the line.
 - `workflows-edit`: a workflow file changes in a way the `workflows` rule below does not count.
 
 Binary files are listed with their size, with no limit.
