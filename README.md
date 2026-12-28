@@ -192,8 +192,8 @@ orchestrator's merge step puts the reason in his next brief:
 
 **His to decide** prints the same way and exits 1:
 
-- `settings`: a Claude Code `settings.json` loses a deny rule, or loses or changes a hook command or the
-  `statusLine` command. Adding is fine.
+- `settings`: a Claude Code `settings.json` loses a deny rule, loses or changes a hook or the `statusLine`
+  command, or gains a hook. Adding a deny rule is fine.
 
 **Blocked** prints as `blocked:` lines and exits 3. No approval clears it; the builder fixes the change:
 

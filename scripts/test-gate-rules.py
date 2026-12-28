@@ -108,6 +108,11 @@ def flags(p) -> str:
     return lines[-1] if lines else ""
 
 
+def clean(p) -> bool:
+    """Nothing fired. needs-calvin=none alone does not say so: a flag prints in flags= and a blocked rule only exits 3."""
+    return p.returncode == 0 and flags(p) == "flags=none" and last(p) == "needs-calvin=none review=not-asked"
+
+
 def allr(p) -> str:
     """Every reason the run printed: flags=, needs-calvin= and the blocked summary, on one string."""
     return " | ".join(l for l in p.stdout.splitlines()
@@ -198,14 +203,14 @@ def run_suite(tool: Path) -> None:
         check("no binary: count is 0", "rule binaries: 0 binary file(s)" in r.run(repo, b).stdout)
         repo, b = r.repo({}, {"c.bin": b"\x00" * 5})
         p = r.run(repo, b)
-        check("a lone binary leaves needs-calvin=none", last(p) == "needs-calvin=none review=not-asked", p.stdout)
+        check("a lone binary leaves needs-calvin=none", clean(p), p.stdout)
         check("...and its bytes are never printed", "\x00" not in p.stdout, repr(p.stdout))
 
         print("-- memory --")
         repo, b = r.repo({}, {f"projects/p/memory/m{i}.md": "x\n" for i in range(21)})
         check("21 memory files need Calvin", "21 memory files" in allr(r.run(repo, b)))
         repo, b = r.repo({}, {f"projects/p/memory/m{i}.md": "x\n" for i in range(20)})
-        check("20 do not", last(r.run(repo, b)) == "needs-calvin=none review=not-asked")
+        check("20 do not", clean(r.run(repo, b)))
 
         print("-- scan --")
         repo, b = r.repo({"a.txt": "a\n"}, {"conf.sh": "x=1\ntoken=" + FAKE_SECRET + "\n"})
@@ -221,11 +226,11 @@ def run_suite(tool: Path) -> None:
         repo, b = r.repo({"a.txt": "a\n"}, {"b.md": "write to jane.doe@corp.sg\n"})
         check("a new email needs Calvin", "scan hit" in allr(r.run(repo, b)))
         repo, b = r.repo({"a.txt": "jane.doe@corp.sg\n"}, {"b.md": "jane.doe@corp.sg again\n"})
-        check("an email the base already holds does not", last(r.run(repo, b)) == "needs-calvin=none review=not-asked")
+        check("an email the base already holds does not", clean(r.run(repo, b)))
         repo, b = r.repo({"a.txt": "ajane.doe@corp.sg, jane.doe@corp.sg.au\n"}, {"b.md": "jane.doe@corp.sg\n"})
         check("an email the base holds only inside a longer one needs Calvin (F5)", "scan hit (1)" in allr(r.run(repo, b)))
         repo, b = r.repo({}, {"b.md": "68703834+calvindotsg@users.noreply.github.com, noreply@anthropic.com\n"})
-        check("noreply addresses do not", last(r.run(repo, b)) == "needs-calvin=none review=not-asked")
+        check("noreply addresses do not", clean(r.run(repo, b)))
         repo, b = r.repo({}, {"b.md": "noreply@corp.sg\n"})
         check("noreply@ at any other domain needs Calvin (F9)", "scan hit (1)" in allr(r.run(repo, b)))
         repo, b = r.repo({}, {"b.md": "noreply@anthropic.com.evil.sg\n"})
@@ -238,11 +243,11 @@ def run_suite(tool: Path) -> None:
         check("a private key header needs Calvin", "scan hit" in allr(r.run(repo, b)))
         repo, b = r.repo({"b.md": "token=" + FAKE_SECRET + "\nwrite jane@corp.sg\n"}, {"b.md": "ok\n"})
         check("only added lines are scanned (removing a secret is no hit)",
-              last(r.run(repo, b)) == "needs-calvin=none review=not-asked")
+              clean(r.run(repo, b)))
         repo, b = r.repo({"a.txt": "token=" + FAKE_SECRET + "\n"}, {"b.txt": "token=" + FAKE_SECRET + "\n"})
         check("a secret the base already holds still needs Calvin", "scan hit" in allr(r.run(repo, b)))
         repo, b = r.repo({}, {"b.md": "ann@host.test, bob@x.invalid, eve@example.org\n"})
-        check(".test, .invalid and example addresses do not", last(r.run(repo, b)) == "needs-calvin=none review=not-asked")
+        check(".test, .invalid and example addresses do not", clean(r.run(repo, b)))
         repo, b = r.repo({}, {"b.md": "jane@example.com.evil.sg\n"})
         check("a look-alike example domain needs Calvin", "scan hit (1)" in allr(r.run(repo, b)))
         repo, b = r.repo({}, {"b.md": "bob@users.noreply.github.com.evil.io\n"})
@@ -252,7 +257,7 @@ def run_suite(tool: Path) -> None:
         check("a hit is named by its new-file line number", "c.txt:3 github token" in p.stdout, p.stdout)
         repo, b = r.repo({}, {"to-jane@corp.sg.md": "ok\n"})
         check("a file's header lines are not scanned as added text",
-              last(r.run(repo, b)) == "needs-calvin=none review=not-asked")
+              clean(r.run(repo, b)))
         repo, b = r.repo({}, {"d.txt": "++ x\ntoken=" + FAKE_SECRET + "\n"})
         check("a content line like a file header hides nothing", "d.txt:2 github token" in r.run(repo, b).stdout)
         repo, b = r.repo({}, {"\u00e9 q.txt": "token=" + FAKE_SECRET + "\n"})
@@ -302,15 +307,31 @@ def run_suite(tool: Path) -> None:
         check("RED settings: the statusLine command changed", "statusLine command changed" in allr(r.run(repo, b)))
         repo, b = r.repo(home, {"settings.json": "{not json\n"})
         check("RED settings: a settings.json that no longer parses", "no longer Claude Code settings" in allr(r.run(repo, b)))
-        repo, b = r.repo(home, {"settings.json": cfg(deny=("Bash(rm -rf *)", "Bash(sudo *)", "Bash(curl *)"),
-                                                     hooks=(("PreToolUse", "Bash", "bash $HOME/.claude/scripts/rm-guard.sh"),
+        repo, b = r.repo(home, {"settings.json": cfg(deny=("Bash(rm -rf *)", "Bash(sudo *)", "Bash(curl *)"))})
+        check("GREEN settings: adding a deny rule needs no one", clean(r.run(repo, b)))
+        repo, b = r.repo(home, {"settings.json": cfg(hooks=(("PreToolUse", "Bash", "bash $HOME/.claude/scripts/rm-guard.sh"),
                                                             ("Stop", "", "python3 -I $HOME/.claude/skills/o/scripts/tail_guard.py"),
                                                             ("Stop", "", "bash $HOME/.claude/scripts/new.sh")))})
-        check("GREEN settings: adding a deny rule and a hook needs no one",
-              last(r.run(repo, b)) == "needs-calvin=none review=not-asked")
+        p = r.run(repo, b)
+        check("RED settings: a new hook is hard (exit 1), and nothing reads as lost", p.returncode == 1
+              and last(p) == "needs-calvin=settings.json weakened (settings.json hook new: Stop '') review=not-asked", p.stdout)
+        prompt = json.loads(cfg())
+        prompt["hooks"]["Stop"].append({"hooks": [{"type": "prompt", "prompt": "a"}]})
+        repo, b = r.repo(home, {"settings.json": json.dumps(prompt)})
+        check("RED settings: a new hook with no command (a prompt)", "hook new: Stop ''" in last(r.run(repo, b)))
+        other = json.loads(json.dumps(prompt))
+        other["hooks"]["Stop"][-1]["hooks"][0]["prompt"] = "b"
+        repo, b = r.repo(home | {"settings.json": json.dumps(prompt)}, {"settings.json": json.dumps(other)})
+        check("RED settings: a prompt hook's text changed", "hook lost or changed: Stop ''" in last(r.run(repo, b)))
+        repo, b = r.repo({"a.txt": "a\n"}, {"app/.claude/settings.json": cfg()})
+        p = r.run(repo, b)
+        check("RED settings: a new settings.json that holds a hook", p.returncode == 1
+              and "app/.claude/settings.json hook new: PreToolUse 'Bash'" in last(p), p.stdout)
+        repo, b = r.repo({"a.txt": "a\n"}, {"app/.claude/settings.json": '{"permissions": {"deny": ["Bash(rm *)"]}}\n'})
+        check("GREEN settings: a new settings.json with no hook", clean(r.run(repo, b)))
         repo, b = r.repo({"zed/settings.json": '{"theme": "a"}\n'}, {"zed/settings.json": '{"theme": "b"}\n'})
         check("GREEN settings: a settings.json that is not Claude Code's is not read",
-              last(r.run(repo, b)) == "needs-calvin=none review=not-asked")
+              clean(r.run(repo, b)))
 
         repo, b = r.repo(home, {".gitignore": "/tmp/\n!/settings.json\n/skills/synced/\n!/.credentials.json\n"})
         check("RED gitignore: un-ignoring a secret path", ".gitignore un-ignores (.gitignore un-ignores !/.credentials.json)"
@@ -323,7 +344,7 @@ def run_suite(tool: Path) -> None:
         check("RED gitignore: dropping an ignore line", "drops the ignore /skills/synced/" in allr(r.run(repo, b)))
         repo, b = r.repo(home, {".gitignore": "/tmp/\n!/settings.json\n/skills/synced/\n# plans\n!/plans/x.md\n"})
         check("GREEN gitignore: whitelisting one plain file, with a comment",
-              last(r.run(repo, b)) == "needs-calvin=none review=not-asked")
+              clean(r.run(repo, b)))
         # The base ignores nothing the cases add: the rig stages with `git add -A`, which would skip an ignored file.
         wl = {".gitignore": "/tmp/\n", "bin/secret-old": "o\n", "sub/.gitignore": "/tmp/\n"}
         BLOCK = ("--block-unignore",)
@@ -349,7 +370,8 @@ def run_suite(tool: Path) -> None:
                 ("the change adds another file", "!bin/history-check", {"bin/history": "x\n"}),
                 ("the file was tracked before", "!bin/secret-old", {"bin/new": "x\n"}),
                 ("a wildcard, though a match is added", "!bin/history-*", {"bin/history-check": "x\n"}),
-                ("a folder, though a file in it is added", "!sessions/", {"sessions/a": "x\n"}),
+                ("...even when an added file is named just like the pattern", "!bin/history-*", {"bin/history-*": "x\n"}),
+                ("a folder, though a file in it is added","!sessions/", {"sessions/a": "x\n"}),
                 ("a bare name matches at any depth", "!history-check", {"history-check": "x\n"}),
                 ("an escaped pattern is not read as a path", "!bin/hi\\story-token", {"bin/history-token": "x\n"}),
                 ("a whole tree", "!bin/**", {"bin/a": "x\n"}),
@@ -378,9 +400,9 @@ def run_suite(tool: Path) -> None:
               r.run(repo, b, args=BLOCK).stdout.count("\nblocked: unignore: ") == 25)
         repo, b = r.repo(home |{".gitignore": "# why\n/tmp/\n!/settings.json\n/skills/synced/\n"},
                          {".gitignore": "/tmp/\n!/settings.json\n/skills/synced/\n"})
-        check("GREEN gitignore: removing a comment line", last(r.run(repo, b)) == "needs-calvin=none review=not-asked")
+        check("GREEN gitignore: removing a comment line", clean(r.run(repo, b)))
         repo, b = r.repo(home, {".gitignore": "/tmp/\n/skills/synced/\n"})
-        check("GREEN gitignore: removing a whitelist line ignores more", last(r.run(repo, b)) == "needs-calvin=none review=not-asked")
+        check("GREEN gitignore: removing a whitelist line ignores more", clean(r.run(repo, b)))
 
         repo, b = r.repo(home, {"scripts/rm-guard.sh": "r2\n"})
         check("RED guards: a hook guard changed without its test",
@@ -392,20 +414,20 @@ def run_suite(tool: Path) -> None:
         repo, b = r.repo(home, {"scripts/rm-guard.sh": "r2\n", "scripts/test_other.sh": "o2\n"})
         check("RED guards: another suite changing is not its test", "scripts/rm-guard.sh" in allr(r.run(repo, b)))
         repo, b = r.repo(home, {"scripts/rm-guard.sh": "r2\n", "scripts/test_rm_guard.sh": "t2\n"})
-        check("GREEN guards: the guard with its test", last(r.run(repo, b)) == "needs-calvin=none review=not-asked")
+        check("GREEN guards: the guard with its test", clean(r.run(repo, b)))
         repo, b = r.repo(home, {"scripts/statusline.py": "s2\n"})
         check("RED guards: the statusLine script counts", "scripts/statusline.py" in allr(r.run(repo, b)))
         repo, b = r.repo(home, {"skills/o/scripts/tail_guard.py": "t2\n"})
         check("RED guards: no test named for it, none beside it changed", "tail_guard.py" in allr(r.run(repo, b)))
         repo, b = r.repo(home, {"skills/o/scripts/tail_guard.py": "t2\n", "skills/o/scripts/test_orch.sh": "t2\n"})
-        check("GREEN guards: ...and with the suite beside it", last(r.run(repo, b)) == "needs-calvin=none review=not-asked")
+        check("GREEN guards: ...and with the suite beside it", clean(r.run(repo, b)))
         repo, b = r.repo(home, {"settings.json": cfg(hooks=(("PreToolUse", "Bash", "bash $HOME/.claude/scripts/rm-guard.sh"),
                                                             ("Stop", "", "python3 -I $HOME/.claude/skills/o/scripts/tail_guard.py"),
                                                             ("Stop", "", "bash $HOME/.claude/scripts/new.sh"))),
                                 "scripts/new.sh": "n\n"})
         check("RED guards: a new hook script needs a test too", "scripts/new.sh" in allr(r.run(repo, b)))
         repo, b = r.repo(home, {"notes.md": "n2\n"})
-        check("GREEN: a change to no config path needs no one", last(r.run(repo, b)) == "needs-calvin=none review=not-asked")
+        check("GREEN: a change to no config path needs no one", clean(r.run(repo, b)))
 
         repo, b = r.repo(home, {"gate": 'check "a" x\ncheck "b" y2\n', "scripts/gate/gate-rules.py": "r2\n",
                                 "scripts/gate/gate-rules.sha256": "def  gate-rules.py\n",
@@ -427,7 +449,7 @@ def run_suite(tool: Path) -> None:
         repo, b = r.repo(home, {"gate": 'check "a" x\n'})
         check("RED gatefile: a removed check line", "gate line removed or changed" in allr(r.run(repo, b)))
         repo, b = r.repo(home, {"gate": 'check "a" x\ncheck "b" y\ncheck "c" z\n'})
-        check("GREEN gatefile: a new check line", last(r.run(repo, b)) == "needs-calvin=none review=not-asked")
+        check("GREEN gatefile: a new check line", clean(r.run(repo, b)))
         repo, b = r.repo(home, {"gate": 'check "a" x\n', ".gitattributes": "gate -diff\n"})
         check("RED gatefile: a .gitattributes that marks the gate binary hides nothing",
               "gate line removed or changed (gate: check \"b\" y)" in allr(r.run(repo, b)))
@@ -441,7 +463,7 @@ def run_suite(tool: Path) -> None:
         subprocess.run(["git", "-C", str(repo), "config", "diff.fake.textconv", "true"], check=True)
         check("RED gitignore: a textconv driver hides nothing", "drops the ignore /skills/synced/" in allr(r.run(repo, b)))
         repo, b = r.repo(home, {"x/gate": "g\n"})
-        check("GREEN gatefile: only the root gate counts", last(r.run(repo, b)) == "needs-calvin=none review=not-asked")
+        check("GREEN gatefile: only the root gate counts", clean(r.run(repo, b)))
 
         repo, b = r.repo(home, {"scripts/gate/gate-rules.py": "r2\n"})
         check("RED rulesfile: the vendored rules", "gate rules or pin changed (scripts/gate/gate-rules.py)" in allr(r.run(repo, b)))
@@ -674,7 +696,7 @@ def run_suite(tool: Path) -> None:
         check("a new workflow is a flag", "flags=CI workflow changed (.github/workflows/new.yml)" in allr(r.run(repo, b)))
         repo, b = r.repo(home, {".github/PULL_REQUEST_TEMPLATE.md": "t\n"})
         p = r.run(repo, b)
-        check("GREEN workflows: other .github files", last(p) == "needs-calvin=none review=not-asked")
+        check("GREEN workflows: other .github files", clean(p))
         check("GREEN workflows: ...and they raise no workflow flag (.github#32)", flags(p) == "flags=none", p.stdout)
         p = r.run(*r.repo(home, {"notes.md": "n3\n"}))
         check("every config-safety rule prints its line",
@@ -993,6 +1015,10 @@ MUTATIONS = [
      "pass"),
     ("settings: hook loss ignored", "settings += [f\"{path} hook lost or changed: {e} {m!r}\" for e, m, _ in sorted(before[1] - after[1])]",
      "pass"),
+    ("settings: a new hook ignored", "settings += [f\"{path} hook new: {e} {m!r}\" for e, m, _ in sorted(after[1] - before[1])]",
+     "pass"),
+    ("settings: a new file's hooks ignored", "            before = (set(), set(), \"\")\n", "            continue\n"),
+    ("settings: a hook with no command unread", "h.get(\"command\") or json.dumps(h, sort_keys=True)", "h.get(\"command\", \"\")"),
     ("settings: statusLine ignored", "        if before[2] and before[2] != after[2]:", "        if False:"),
     ("settings: unparseable head passes", "        if not isinstance(after, tuple):\n", "        if after is None:\n"),
     ("settings: never fires", "            hits.append((name, f\"{reason}", "            0 and hits.append((name, f\"{reason}"),

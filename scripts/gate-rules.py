@@ -37,7 +37,8 @@ THE RULES. No GitHub review is read: Calvin, 12 Dec 2026 (records c461edcd 09:23
               workflow files, and comment or whitespace edits in this one, are fine (`workflows-edit`).
   Hard: each item prints the same way, exit 1. It is his: merge-green merges it only on his own words.
     settings  a settings.json that has Claude Code's `permissions` or `hooks` at the base loses a deny rule, or a
-              hook command (or the statusLine command) at the base is gone or changed at HEAD. Adding is fine.
+              hook command (or the statusLine command) at the base is gone or changed at HEAD, or HEAD holds a hook
+              that the base does not (a new settings.json with a hook included). Adding a deny rule is fine.
   Fail, never liftable: each item prints as `blocked: <rule>: <item>`, exit 3. The builder fixes it.
     scan      an added line carries a secret's shape, or an email, phone number or chat id that the base
               tree does not already hold. The hit is named by file, line and kind; its value is never printed.
@@ -291,7 +292,7 @@ def claude_settings(text):
         for g in groups if isinstance(groups, list) else []:
             for h in (g.get("hooks") or []) if isinstance(g, dict) else []:
                 if isinstance(h, dict):
-                    hooks.add((event, g.get("matcher", ""), h.get("command", "")))
+                    hooks.add((event, g.get("matcher", ""), h.get("command") or json.dumps(h, sort_keys=True)))
     status = data.get("statusLine") if isinstance(data.get("statusLine"), dict) else {}
     return deny, hooks, status.get("command", "")
 
@@ -327,15 +328,18 @@ def config_safety(base: str, changed: list, block_unignore: bool = False) -> lis
         for side in (before, after):
             if isinstance(side, tuple) and "/" not in path:
                 guards |= guard_paths([c for _, _, c in side[1]] + [side[2]])
-        if path not in changed or before is None:
+        if path not in changed or before == "unreadable":
             continue
-        if before == "unreadable":
-            continue
+        if before is None:
+            if not isinstance(after, tuple):
+                continue
+            before = (set(), set(), "")
         if not isinstance(after, tuple):
             settings.append(f"{path} is no longer Claude Code settings")
             continue
         settings += [f"{path} deny rule lost: {d}" for d in sorted(before[0] - after[0])]
         settings += [f"{path} hook lost or changed: {e} {m!r}" for e, m, _ in sorted(before[1] - after[1])]
+        settings += [f"{path} hook new: {e} {m!r}" for e, m, _ in sorted(after[1] - before[1])]
         if before[2] and before[2] != after[2]:
             settings.append(f"{path} statusLine command changed")
     out.append(("settings", settings, "settings.json weakened"))
