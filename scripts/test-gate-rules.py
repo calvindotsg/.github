@@ -475,6 +475,10 @@ def run_suite(tool: Path) -> None:
                 ("a token added to the gate's workflow", home, {flow: home[flow] + "env: {T: " + FAKE_SECRET + "}\n"}, 3, "workflows", "ghp_"),
                 ("...one that the 80-character cut splits", home, {flow: home[flow] + "k: " + "x" * 60 + " " + FAKE_SECRET + "\n"}, 3, "workflows", "ghp_"),
                 ("...the lines under a private key's first", home, {flow: home[flow] + pem}, 3, "workflows", "MIIfake0"),
+                # calvindotsg/.github#38: these printed; Codex found the email on today-mini-app#96.
+                ("a new email", home, {flow: home[flow] + "env: {C: jane@corp.sg}\n"}, 3, "workflows", "jane@"),
+                ("a new phone number", home, {flow: home[flow] + "env: {C: +65 9123 4567}\n"}, 3, "workflows", "9123"),
+                ("a new chat id", home, {flow: home[flow] + "env: {C: -1001234567890}\n"}, 3, "workflows", "1234567890"),
                 ("a token removed from ./gate", old, {"gate": home["gate"]}, 0, "gatefile", "ghp_"),
                 ("a token in a lost deny rule", old, {"settings.json": cfg(deny=("Bash(sudo *)",))}, 1, "settings", "ghp_")):
             repo, b = r.repo(before, change)
@@ -482,6 +486,11 @@ def run_suite(tool: Path) -> None:
             check(f"RED quiet: {what} is named by its file, never printed", p.returncode == code
                   and secret not in p.stdout + p.stderr and f"\nhard: {rule}: " in p.stdout
                   and "text not shown, as the file holds a secret's shape" in last(p), p.stdout + p.stderr)
+        known = {**home, "team.md": "jane@corp.sg\n"}
+        repo, b = r.repo(known, {flow: home[flow] + "env: {C: jane@corp.sg, D: noreply@github.com}\n"})
+        p = r.run(repo, b)
+        check("quiet: an address the base holds, or one that names no one, hides no line", p.returncode == 0
+              and "env: {C: jane@corp.sg" in last(p), p.stdout + p.stderr)
 
         repo, b = r.repo(home, {"gate": 'check "a" x\ncheck "b" y2\n'})
         check("RED gatefile: a changed check line", "gate line removed or changed (gate: check \"b\" y)" in allr(r.run(repo, b)))
@@ -1005,8 +1014,7 @@ MUTATIONS = [
     ("memory limit off by one", "    if mem > MAX_MEMORY:", "    if mem >= MAX_MEMORY:"),
     ("secret scan off", "                if rx.search(text):\n                    found.append",
      "                if False:\n                    found.append"),
-    ("identifiers in the base not excused", "                    if not in_base(base, rx, value):",
-     "                    if True:"),
+    ("identifiers in the base not excused", " and not in_base(base, rx, m.group(0))]", "]"),
     ("removed lines scanned too", "            if not hunk or not line.startswith(\"+\"):",
      "            if not hunk or line.startswith(\"@\"):"),
     ("the secret value printed", "                    found.append(f\"{path}:{n} {kind}\")",
@@ -1014,6 +1022,7 @@ MUTATIONS = [
     ("a changed line printed with the secret in it", "        found_here = [quiet(base, f, changed) for f in found_here]\n", ""),
     ("quiet: a removed secret printed", 'for rev in (base, "HEAD")', 'for rev in ("HEAD",)'),
     ("quiet: an added secret printed", 'for rev in (base, "HEAD")', "for rev in (base,)"),
+    ("quiet: a new identifier printed", '\n        or bool(new_identifiers(base, show("HEAD", path) or ""))', "\n        or False"),
     ("quiet: every line withheld", "    if path and holds_secret(base, path):", "    if path:"),
     ("renames detected", "\"-z\", \"--no-renames\", \"--diff-filter=D\"", "\"-z\", \"--find-renames\", \"--diff-filter=D\""),
     ("secrets excused like identifiers", "                if rx.search(text):\n                    found",

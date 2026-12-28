@@ -185,6 +185,12 @@ def in_base(base: str, rx: re.Pattern, needle: str) -> bool:
     return p.returncode == 0 and any(m.group(0) == needle for line in p.stdout.split("\n") for m in rx.finditer(line))
 
 
+def new_identifiers(base: str, text: str) -> list[str]:
+    """The kind of each email, phone number and chat id in text that names someone and that the base does not hold."""
+    return [kind for kind, rx in IDENTIFIERS for m in rx.finditer(text)
+            if not (kind == "email" and SAFE_EMAIL.search(m.group(0))) and not in_base(base, rx, m.group(0))]
+
+
 def rules(base: str, memory: list[str], block_unignore: bool = False) -> list[tuple[str, str]]:
     """[(rule, reason)] for every rule that fires."""
     hits = []
@@ -234,13 +240,7 @@ def rules(base: str, memory: list[str], block_unignore: bool = False) -> list[tu
             for kind, rx in SECRETS:
                 if rx.search(text):
                     found.append(f"{path}:{n} {kind}")
-            for kind, rx in IDENTIFIERS:
-                for m in rx.finditer(text):
-                    value = m.group(0)
-                    if kind == "email" and SAFE_EMAIL.search(value):
-                        continue
-                    if not in_base(base, rx, value):
-                        found.append(f"{path}:{n} new {kind}")
+            found += [f"{path}:{n} new {kind}" for kind in new_identifiers(base, text)]
             n += 1
     print(f"rule scan: {len(found)} hit(s)" + "".join(f"\n  {f}" for f in found[:20]))
     if found:
@@ -291,15 +291,16 @@ def show(rev: str, path: str):
 
 @functools.lru_cache(maxsize=None)
 def holds_secret(base: str, path: str) -> bool:
-    return any(rx.search(show(rev, path) or "") for rev in (base, "HEAD") for _, rx in SECRETS)
+    return any(rx.search(show(rev, path) or "") for rev in (base, "HEAD") for _, rx in SECRETS) \
+        or bool(new_identifiers(base, show("HEAD", path) or ""))
 
 
 def quiet(base: str, item: str, changed: list) -> str:
     """The item, without the changed line it quotes when that line's file holds a secret's shape before or after the
-    change: CI prints it. The whole file counts, as a key's later lines and a token cut at 80 characters match no shape."""
+    change, or an email, phone number or chat id new to the repo: CI prints it. The whole file counts, as a key's later lines and a token cut at 80 characters match no shape."""
     path = max((p for p in changed if item.startswith((p + ": ", p + " "))), key=len, default="")
     if path and holds_secret(base, path):
-        return f"{path}: text not shown, as the file holds a secret's shape"
+        return f"{path}: text not shown, as the file holds a secret's shape, or a new email, phone number or chat id"
     return item
 
 
