@@ -410,8 +410,8 @@ def run_suite(tool: Path) -> None:
                 ("a store by its name, .npmrc (Codex, #36)", "!/.npmrc", {".npmrc": "x\n"}),
                 ("a store by its name, .pypirc (Codex, #36)", "!/.pypirc", {".pypirc": "x\n"}),
                 ("a store by its name, .pgpass (Codex, #36)", "!/.pgpass", {".pgpass": "x\n"}),
-                ("a store by its name, gcloud/legacy_credentials/a.txt (Codex, #36)", "!/gcloud/legacy_credentials/a.txt", {"gcloud/legacy_credentials/a.txt": "x\n"}),
-                ("an added file in a folder of sessions", "!claude/sessions/a.txt", {"claude/sessions/a.txt": "x\n"})):
+                ("a store by its name, gcloud/legacy_credentials/a.py (Codex, #36)", "!/gcloud/legacy_credentials/a.py", {"gcloud/legacy_credentials/a.py": "x\n"}),
+                ("an added file in a folder of sessions", "!claude/sessions/a.py", {"claude/sessions/a.py": "x\n"})):
             p = ig(line, files)
             check(f"RED unignore: {label}", p.returncode == 3 and "rename it, or use a listed ending" in p.stdout and f"\nblocked: unignore: .gitignore un-ignores {line}\n" in p.stdout
                   and flags(p) == "flags=none" and last(p) == "needs-calvin=none review=not-asked", p.stdout)
