@@ -400,7 +400,7 @@ def run_suite(tool: Path) -> None:
                     "prod.env.toml", "secrets.prod-us.toml", "client_secret.prod.plist")),
                 *((f"a secret word anywhere in a settings file's path, {n} (portfolio-v2#454)", f"!/config/{n}", {f"config/{n}": "x\n"}) for n in (
                     "secrets-prod.toml", "credentials_prod.toml", "token-prod.plist", "passwords/export.toml", "prodSecrets.TOML",
-                    "secrets-prod/db.toml", "zsh_history.toml", "1password.toml")),
+                    "secrets-prod/db.toml", "auth-prod/db.toml", "mySecrets/db.plist", "zsh_history.toml", "1password.toml")),
                 *((f"a folder of secrets, {n}", f"!/config/{n}", {f"config/{n}": "x\n"}) for n in (
                     "passwords/export", "secrets-prod/db", "tokens.d/main.py")),
                 ("...a shell's history", "!fish/fish_history", {"fish/fish_history": "x\n"}),
