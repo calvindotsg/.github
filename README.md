@@ -156,8 +156,8 @@ jobs:
       mac-scope: skills/orchestrator/*
 ```
 
-Its checks report as `gate / linux` and `gate / macos`. A submitted review re-runs them, which is how
-Calvin's approval clears a change that needs him (below). A macOS job skipped by its `if:` still reports,
+Its checks report as `gate / linux` and `gate / macos`. A submitted review re-runs them, but no rule reads
+one (below). A macOS job skipped by its `if:` still reports,
 so both can be required. A workflow `paths:` filter would never report, and a required check would then
 wait forever. `scripts/test-gate-scope.sh [--mutate]` tests the scope step exactly as the workflow has it.
 
@@ -168,51 +168,58 @@ before a merge, moving that commit needs the Mac's run too, never GitHub's own r
 
 ### The needs-Calvin rules
 
-`scripts/gate-rules.py` holds the rules no file path can express (merge-on-green plan 3.4). A change needs
-Calvin when it deletes a tracked file, changes over 1,000 lines outside memory, changes over 20 memory files,
-or adds a line with a secret's shape, or an email, phone number or chat id the base tree does not hold. Binary
-files count as 0 lines, so the `binaries` line lists each one with its size in bytes (or "deleted"), with no
-limit and no effect on the verdict. The `codeowners` rule reads the repo's CODEOWNERS (`.github/`, root, then
-`docs/`) at the base and at HEAD, and a change to any path it gives to `@calvindotsg` needs him: plan 3.4's file
-paths. GitHub enforces code-owner review only under branch protection; this rule makes the same list bind in a
-local `./gate` and in merge-green. In CI
-such a change fails until his latest review approves the PR's head commit; one on an older commit is stale.
-A PR he opened himself fails as `review=self-authored`, since GitHub never counts an author's own review:
-re-open it through `gh-bot`. The reviews are read only from the API's own host, and redirects are not
-followed, so the token goes nowhere else. Locally the rules are advisory and say the review was skipped.
+`scripts/gate-rules.py` holds the rules no file path can express (merge-on-green plan 3.4). No rule reads a GitHub
+review, so no pull request waits for an approval (Calvin, 12 Dec 2026, record 2024cafa). Each rule does one of four
+things.
 
-Six config-safety rules keep the paths that left CODEOWNERS safe without his review of every change (his
-answer of 25 Nov 2026, "option 2"). A change needs him when it:
+**A flag** prints in `flags=` and never blocks:
 
-- `settings`: drops a deny rule from a Claude Code `settings.json`, or drops or changes a hook command or the
+- `deleted`: a tracked file is deleted.
+- `memory`: over 20 memory files change.
+- `gitignore`: a `!` line names a secret-looking path or opens a whole tree (`/**`, `/*`), or an ignore line is
+  removed. A `!` line for one file the same change adds is fine, unless the file is named as a credential store or
+  sits in a folder of secrets.
+- `workflows-edit`: a workflow file changes in a way the `workflows` rule below does not count.
+
+Binary files are listed with their size, with no limit.
+
+**For his eyes** prints as `hard:` lines and in `needs-calvin=`, and exits 0. The gate stays green, and the
+orchestrator's merge step puts the reason in his next brief:
+
+- `gatefile`: a line of the root `./gate` is removed or changed. A new line is fine.
+- `rulesfile`: `gate-rules.py` or its pin, `gate-rules.sha256`, changes.
+- `workflows`: the workflow file that runs the gate is deleted, or changes in more than comments or whitespace.
+
+**His to decide** prints the same way and exits 1:
+
+- `settings`: a Claude Code `settings.json` loses a deny rule, or loses or changes a hook command or the
   `statusLine` command. Adding is fine.
-- `gitignore`: adds a `!` line to a `.gitignore` that names a secret-bearing path or opens a whole tree
-  (`/**`, `/*`), or removes an ignore line.
-- `guards`: changes a script that a hook or the `statusLine` runs, without changing its test (a test file
-  beside it named for it, else any test file beside it).
-- `gatefile`: removes or changes a line of the root `./gate`. A new line is fine.
-- `rulesfile`: touches `gate-rules.py` or its pin, `gate-rules.sha256`.
-- `workflows`: touches a file under `.github/workflows/`.
 
-With `GATE_TRUSTED_JUDGE=1`, a change to the judge lands on two keys with no review by him (his answer of
-26 Nov 2026, record 919abb82). The `gatefile`, `rulesfile`, `workflows` and `codeowners` hits no longer need
-him. They print as a tag, ` judge=<reasons>`, at the end of the last line, and merge-green holds such a PR to
-its two-key path. The other rules still need him.
+**Blocked** prints as `blocked:` lines and exits 3. No approval clears it; the builder fixes the change:
+
+- `scan`: an added line has a secret's shape, or an email, phone number or chat id the base tree does not hold.
+- `guards`: a script that a hook or the `statusLine` runs changes without its test (a test file beside it named for
+  it, else any test file beside it).
+- `unignore`: with `--block-unignore` only. The `!` lines that `gitignore` would flag fail instead. A repository whose
+  `.gitignore` is a whitelist passes the option from its `./gate`.
+
+With `GATE_TRUSTED_JUDGE=1`, the `gatefile`, `rulesfile` and `workflows` hits print as a tag, ` judge=<reasons>`, at
+the end of the last line, and not in `needs-calvin=` (his answer of 26 Nov 2026, record 919abb82). The switch is off
+today: nothing in the merge path reads the tag, so the run refuses it and says so.
 
 The tag counts only when the judge that runs is the base's own copy. In the working tree, each of these must
 match the base:
 
 - the rules file and every other file in its folder, the pin included;
-- the root `./gate`;
-- each CODEOWNERS file.
+- the root `./gate`.
 
-If one differs, the run says which, and the rules need him as before. The rules file also drops
+If one differs, the run says which, and prints no tag. The rules file also drops
 its own folder from Python's import path, so a file a PR adds beside it never runs. A control character in a
 path prints as `\xNN`, so the last line stays one line.
 
 Each repository's `./gate` runs a vendored
-copy and fails if that copy's sha256 differs from its pin. `scripts/test-gate-rules.py [--mutate]` has a red
-fixture per rule.
+copy and fails if that copy's sha256 differs from its pin. `scripts/test-gate-rules.py [--mutate [--part K/N]]` has a
+red fixture per rule.
 
 ## Social Preview Cards
 

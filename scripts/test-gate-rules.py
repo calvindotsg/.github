@@ -4,9 +4,9 @@
     /usr/bin/python3 scripts/test-gate-rules.py            # the cases
     /usr/bin/python3 scripts/test-gate-rules.py --mutate   # also require each planted defect to fail a case
 
-Every rule has a red fixture and the case just under its limit. Advisory rules print in `flags=`, hard rules
-(settings, gatefile, rulesfile, the gate's workflow step) in `hard:` lines and `needs-calvin=` (exit 1), scan and
-guards in `blocked:` lines (exit 3). No GitHub review is read, so no token, network or real repository is used.
+Every rule has a red fixture and the case just under its limit. Advisory rules print in `flags=` (exit 0); gatefile,
+rulesfile and the gate's workflow in `hard:` lines and `needs-calvin=` (exit 0: for his eyes, never blocking), settings
+the same way with exit 1; scan, guards and unignore in `blocked:` lines (exit 3). No GitHub review is read, so no token, network or real repository is used.
 """
 
 from __future__ import annotations
@@ -17,12 +17,20 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 TOOL = HERE / "gate-rules.py"
 PASSES = 0
 FAILS: list[str] = []
+FIRST = False   # --first: stop at the first failing case, all a mutation needs to be caught
+
+
+class FirstFail(Exception):
+    pass
+
+
 FAKE_SECRET = "ghp_" + "A1b2C3d4" * 5  # shaped like a token, valid nowhere
 
 
@@ -33,6 +41,8 @@ def check(label: str, ok: bool, detail: str = "") -> None:
         print(f"  ok   {label}")
     else:
         FAILS.append(label)
+        if FIRST:
+            raise FirstFail(label)
         print(f"  FAIL {label}" + (f"\n       got: {detail[:600]}" if detail else ""))
 
 
@@ -40,16 +50,18 @@ class Rig:
     def __init__(self, tool: Path):
         self.tool = tool
         self.dir = Path(tempfile.mkdtemp(prefix="gate-rules-"))
+        # One empty repository, copied for each case: three git runs less a case.
+        self.empty = Path(tempfile.mkdtemp(prefix="gate-rules-empty-"))
+        for a in (("init", "-q", "-b", "main", "--template="), ("config", "user.email", "t@example.com"),
+                  ("config", "user.name", "t")):
+            subprocess.run(["git", "-C", str(self.empty), *a], capture_output=True, text=True, check=True)
 
     def repo(self, base: dict, change: dict, delete: tuple = (), move: tuple = ()) -> tuple[Path, str]:
         """A repo with a base commit of `base` files, then one commit applying `change`, `delete` and `move`
         (pairs of old, new path)."""
         r = self.dir / f"r{len(list(self.dir.iterdir()))}"
-        r.mkdir()
+        shutil.copytree(self.empty, r)
         g = lambda *a: subprocess.run(["git", "-C", str(r), *a], capture_output=True, text=True, check=True)
-        g("init", "-q", "-b", "main")
-        g("config", "user.email", "t@example.com")
-        g("config", "user.name", "t")
         for p, text in base.items():
             (r / p).parent.mkdir(parents=True, exist_ok=True)
             (r / p).write_bytes(text) if isinstance(text, bytes) else (r / p).write_text(text)
@@ -83,6 +95,7 @@ class Rig:
 
     def close(self):
         shutil.rmtree(self.dir, ignore_errors=True)
+        shutil.rmtree(self.empty, ignore_errors=True)
 
 
 def last(p) -> str:
@@ -164,13 +177,13 @@ def run_suite(tool: Path) -> None:
         repo, b = r.repo({"a.txt": "a\n" * 20}, {}, move=(("a.txt", "b.txt"),))
         check("a rename counts as a delete", "deletes 1 tracked file(s)" in allr(r.run(repo, b)))
 
-        print("-- lines --")
-        repo, b = r.repo({}, {"big.txt": "x\n" * 1001})
-        check("1,001 changed lines need Calvin", "1001 changed lines" in allr(r.run(repo, b)))
-        repo, b = r.repo({}, {"big.txt": "x\n" * 1000})
-        check("1,000 do not", last(r.run(repo, b)) == "needs-calvin=none review=not-asked")
-        repo, b = r.repo({}, {"projects/p/memory/m.md": "x\n" * 1500})
-        check("memory lines are not counted", "changed lines" not in allr(r.run(repo, b)))
+        print("-- no lines rule, no codeowners rule (Calvin 21 Dec, record 1da59bed) --")
+        repo, b = r.repo({".github/CODEOWNERS": "* @calvindotsg\n", "a.txt": "a\n"}, {"big.txt": "x\n" * 5000, "a.txt": "b\n"})
+        p = r.run(repo, b)
+        check("5,001 changed lines on paths he owns in CODEOWNERS: nothing fires and neither rule prints",
+              flags(p) == "flags=none" and last(p) == "needs-calvin=none review=not-asked" and p.returncode == 0
+              and "rule lines" not in p.stdout and "codeowners" not in p.stdout, p.stdout)
+        check("--approver went with the codeowners rule (exit 2)", r.run(repo, b, args=("--approver", "x")).returncode == 2)
 
         print("-- binaries --")
         png = b"\x89PNG\r\n\x1a\n\x00" * 50000
@@ -179,7 +192,7 @@ def run_suite(tool: Path) -> None:
         check("a binary is listed with its size", f"rule binaries: img/big.png {len(png)} bytes\n" in p.stdout, p.stdout)
         check("...a deleted one as deleted", "rule binaries: old.bin deleted\n" in p.stdout, p.stdout)
         check("...with a count line", "rule binaries: 3 binary file(s), listed with no limit" in p.stdout, p.stdout)
-        check("...and no limit: a 450 KB binary fires nothing new", "binary" not in allr(p) and "changed lines" not in allr(p),
+        check("...and no limit: a 450 KB binary fires nothing new", "binary" not in allr(p),
               last(p))
         repo, b = r.repo({"a.txt": "a\n"}, {"b.txt": "b\n"})
         check("no binary: count is 0", "rule binaries: 0 binary file(s)" in r.run(repo, b).stdout)
@@ -255,60 +268,6 @@ def run_suite(tool: Path) -> None:
         check("...and so is one the PR's .gitattributes calls binary", "hid.txt:1 github token" in p.stdout,
               p.stdout + p.stderr)
 
-        print("-- codeowners (plan 3.4 file paths; miss 2026-11-20-merged-past-3.4-01) --")
-        co = ("# plan 3.4\n.github/ @calvindotsg\n/gate @calvindotsg\nscripts/gate* @calvindotsg\nscripts/gate/ @calvindotsg\n"
-              "skills/orchestrator/scripts/test_*.sh @calvindotsg\nsettings.json @calvindotsg\nBrewfile @calvindotsg\n")
-        orch = {".github/CODEOWNERS": co, "skills/orchestrator/scripts/test_orch.sh": "a\n", "docs/a.md": "a\n",
-                "gate": "g\n", "scripts/gate/gate-rules.py": "r\n"}
-        repo, b = r.repo(orch, {"skills/orchestrator/scripts/test_orch.sh": "a\nb\n"})
-        p = r.run(repo, b)
-        check("a change to a test runner the gate calls is a codeowners flag",
-              flags(p) == "flags=codeowners: 1 path(s) (skills/orchestrator/scripts/test_orch.sh)"
-              and last(p) == "needs-calvin=none review=not-asked" and p.returncode == 0, p.stdout + p.stderr)
-        check("...listed under the rule with its CODEOWNERS file",
-              "rule codeowners: 1 changed path(s) owned by @calvindotsg in .github/CODEOWNERS at HEAD and "
-              ".github/CODEOWNERS at base\n  skills/orchestrator/scripts/test_orch.sh" in p.stdout, p.stdout)
-        p = r.run(repo, b, ci=True, head="headsha")
-        check("...and in CI too: no review is read (exit 0)", p.returncode == 0 and "review=not-asked" in last(p),
-              p.stdout + p.stderr)
-        repo, b = r.repo(orch, {"docs/a.md": "a\nb\n"})
-        check("GREEN: a docs-only change needs no one", last(r.run(repo, b)) == "needs-calvin=none review=not-asked")
-        repo, b = r.repo(orch, {"gate": "g2\n", "scripts/gate/gate-rules.py": "r2\n", "scripts/gate_lock.sh": "l\n"})
-        check("the gate, the rules copy and a new scripts/gate* file all count",
-              "codeowners: 3 path(s)" in allr(r.run(repo, b)))
-        repo, b = r.repo(orch, {"x/gate": "g\n"})
-        check("an anchored /gate does not match x/gate", last(r.run(repo, b)) == "needs-calvin=none review=not-asked")
-        repo, b = r.repo(orch, {"sub/Brewfile": "b\n"})
-        check("a pattern with no slash matches at any depth", "codeowners: 1 path(s) (sub/Brewfile)" in allr(r.run(repo, b)))
-        repo, b = r.repo(orch, {".github/CODEOWNERS": "docs/ @calvindotsg\n",
-                                "skills/orchestrator/scripts/test_orch.sh": "a\nb\n"})
-        check("a PR cannot drop its own path: the base's CODEOWNERS still holds it",
-              "skills/orchestrator/scripts/test_orch.sh" in allr(r.run(repo, b)))
-        repo, b = r.repo({"a.txt": "a\n", "gate": "g\n"}, {"CODEOWNERS": "/gate @calvindotsg\n", "gate": "g2\n"})
-        check("the PR that adds CODEOWNERS (at the root) is held by it", "codeowners: 1 path(s) (gate)" in allr(r.run(repo, b)))
-        repo, b = r.repo(orch, {}, delete=("gate",))
-        p = r.run(repo, b)
-        check("deleting an owned file counts too", "codeowners: 1 path(s) (gate)" in allr(p) and "deletes 1" in allr(p),
-              last(p))
-        repo, b = r.repo(orch, {}, move=(("gate", "old-gate"),))
-        check("a rename away from an owned path counts", "codeowners: 1 path(s) (gate)" in allr(r.run(repo, b)))
-        repo, b = r.repo({"CODEOWNERS": "* @calvindotsg\ndocs/\n", "docs/a.md": "a\n", "b.md": "b\n"},
-                         {"docs/a.md": "a\nb\n"})
-        check("the last matching line decides, and one with no owner leaves a path unowned",
-              last(r.run(repo, b)) == "needs-calvin=none review=not-asked")
-        repo, b = r.repo({"CODEOWNERS": "* @someone-else\n", "a.md": "a\n"}, {"a.md": "b\n"})
-        check("a path owned only by someone else is not his", last(r.run(repo, b)) == "needs-calvin=none review=not-asked")
-        repo, b = r.repo({"CODEOWNERS": "*.md @CalvinDotSG\n", "a.md": "a\n"}, {"a.md": "b\n"})
-        check("owners match case-insensitively", "codeowners: 1 path(s)" in allr(r.run(repo, b)))
-        repo, b = r.repo({"CODEOWNERS": "docs/* @calvindotsg\n", "docs/a/b.md": "a\n"}, {"docs/a/b.md": "b\n"})
-        check("* stays inside one segment: docs/* is not docs/a/b.md",
-              last(r.run(repo, b)) == "needs-calvin=none review=not-asked")
-        repo, b = r.repo({"CODEOWNERS": "docs/** @calvindotsg\n", "docs/a/b.md": "a\n"}, {"docs/a/b.md": "b\n"})
-        check("** crosses segments", "codeowners: 1 path(s)" in allr(r.run(repo, b)))
-        repo, b = r.repo({"a.txt": "a\n"}, {"a.txt": "b\n"})
-        check("no CODEOWNERS file: the rule says so and fires nothing",
-              "rule codeowners: 0 changed path(s) owned by @calvindotsg in no CODEOWNERS file" in r.run(repo, b).stdout)
-
         print("-- config safety (Calvin 25 Nov, record 5315bcee, option 2) --")
         def cfg(deny=("Bash(rm -rf *)", "Bash(sudo *)"), hooks=(("PreToolUse", "Bash", "bash $HOME/.claude/scripts/rm-guard.sh"),
                 ("Stop", "", "python3 -I $HOME/.claude/skills/o/scripts/tail_guard.py")), status="python3 $HOME/.claude/scripts/statusline.py"):
@@ -365,6 +324,58 @@ def run_suite(tool: Path) -> None:
         repo, b = r.repo(home, {".gitignore": "/tmp/\n!/settings.json\n/skills/synced/\n# plans\n!/plans/x.md\n"})
         check("GREEN gitignore: whitelisting one plain file, with a comment",
               last(r.run(repo, b)) == "needs-calvin=none review=not-asked")
+        # The base ignores nothing the cases add: the rig stages with `git add -A`, which would skip an ignored file.
+        wl = {".gitignore": "/tmp/\n", "bin/secret-old": "o\n", "sub/.gitignore": "/tmp/\n"}
+        BLOCK = ("--block-unignore",)
+
+        def ig(line, files, where=".gitignore", args=BLOCK):
+            repo, b = r.repo(wl, {where: wl[where] + line + "\n", **files})
+            got = subprocess.run(["git", "-C", str(repo), "diff", "--name-only", b, "HEAD"], capture_output=True,
+                                 text=True, check=True).stdout.split()
+            assert sorted(got) == sorted([where, *files]), got   # else a green case would pass on an empty change
+            return r.run(repo, b, args=args)
+        for label, line, files, where in (
+                ("a file the change adds, `history` in its name (terminal-config#306)", "!bin/history-check",
+                 {"bin/history-check": "x\n"}, ".gitignore"),
+                ("...with a leading slash, `session` and `token` in its name", "!/bin/session-token.op",
+                 {"bin/session-token.op": "x\n"}, ".gitignore"),
+                ("...from a nested .gitignore", "!/history-check", {"sub/history-check": "x\n"}, "sub/.gitignore")):
+            for args in ((), BLOCK):
+                p = ig(line, files, where, args)
+                check(f"GREEN gitignore: {label}{' (--block-unignore)' if args else ''}", p.returncode == 0
+                      and flags(p) == "flags=none" and last(p) == "needs-calvin=none review=not-asked", p.stdout)
+        for label, line, files in (
+                ("the file is not in the change", "!bin/history-check", {}),
+                ("the change adds another file", "!bin/history-check", {"bin/history": "x\n"}),
+                ("the file was tracked before", "!bin/secret-old", {"bin/new": "x\n"}),
+                ("a wildcard, though a match is added", "!bin/history-*", {"bin/history-check": "x\n"}),
+                ("a folder, though a file in it is added", "!sessions/", {"sessions/a": "x\n"}),
+                ("a bare name matches at any depth", "!history-check", {"history-check": "x\n"}),
+                ("an escaped pattern is not read as a path", "!bin/hi\\story-token", {"bin/history-token": "x\n"}),
+                ("a whole tree", "!bin/**", {"bin/a": "x\n"}),
+                ("...and one level of it", "!bin/*", {"bin/a": "x\n"}),
+                ("an added file named as a credential store", "!claude/.credentials.json", {"claude/.credentials.json": "{}\n"}),
+                ("...a dotenv", "!bin/.env.local", {"bin/.env.local": "x\n"}),
+                ("...a key", "!bin/host.pem", {"bin/host.pem": "x\n"}),
+                ("...a shell's history", "!fish/fish_history", {"fish/fish_history": "x\n"}),
+                ("an added file in a folder of sessions", "!claude/sessions/a.txt", {"claude/sessions/a.txt": "x\n"})):
+            p = ig(line, files)
+            check(f"RED unignore: {label}", p.returncode == 3 and f"\nblocked: unignore: .gitignore un-ignores {line}\n" in p.stdout
+                  and flags(p) == "flags=none" and last(p) == "needs-calvin=none review=not-asked", p.stdout)
+            p = ig(line, files, args=())
+            check("...and without --block-unignore it is a flag, exit 0", p.returncode == 0
+                  and f".gitignore un-ignores {line}" in flags(p) and "blocked:" not in p.stdout, p.stdout)
+        p = ig("!bin/history-check", {"bin/history-check": "token=" + FAKE_SECRET + "\n"})
+        check("RED scan: an own new file still has its content scanned", p.returncode == 3 and "blocked: scan: " in p.stdout
+              and "blocked: unignore" not in p.stdout, p.stdout)
+        repo, b = r.repo(home, {".gitignore": "/tmp/\n!/settings.json\n"})
+        p = r.run(repo, b, args=BLOCK)
+        check("GREEN unignore: a dropped ignore line stays a flag with --block-unignore", p.returncode == 0
+              and "drops the ignore /skills/synced/" in flags(p) and "rule unignore: 0 hit(s)" in p.stdout, p.stdout)
+        many = "".join(f"!secret{n}/\n" for n in range(25))
+        repo, b = r.repo(wl, {".gitignore": wl[".gitignore"] + many})
+        check("RED unignore: every hit is listed, past the 20 a rule line shows",
+              r.run(repo, b, args=BLOCK).stdout.count("\nblocked: unignore: ") == 25)
         repo, b = r.repo(home |{".gitignore": "# why\n/tmp/\n!/settings.json\n/skills/synced/\n"},
                          {".gitignore": "/tmp/\n!/settings.json\n/skills/synced/\n"})
         check("GREEN gitignore: removing a comment line", last(r.run(repo, b)) == "needs-calvin=none review=not-asked")
@@ -396,6 +407,21 @@ def run_suite(tool: Path) -> None:
         repo, b = r.repo(home, {"notes.md": "n2\n"})
         check("GREEN: a change to no config path needs no one", last(r.run(repo, b)) == "needs-calvin=none review=not-asked")
 
+        repo, b = r.repo(home, {"gate": 'check "a" x\ncheck "b" y2\n', "scripts/gate/gate-rules.py": "r2\n",
+                                "scripts/gate/gate-rules.sha256": "def  gate-rules.py\n",
+                                ".github/workflows/gate.yml": "on: push\n"})
+        p = r.run(repo, b)
+        check("EYES: a gate, rules, pin and gate workflow change is green, each named for his eyes (his 2024cafa)",
+              p.returncode == 0 and all(f"\nhard: {n}: " in p.stdout for n in ("gatefile", "rulesfile", "workflows"))
+              and all(w in last(p) for w in ("gate line removed or changed", "gate rules or pin changed",
+                                             "CI workflow gate step removed or changed")), p.stdout)
+        repo, b = r.repo(home, {"gate": 'check "a" x\n', "settings.json": cfg(deny=("Bash(sudo *)",))})
+        p = r.run(repo, b)
+        check("EYES: ...and beside a lost deny rule the run is still red (exit 1)", p.returncode == 1
+              and "\nhard: settings: " in p.stdout and "\nhard: gatefile: " in p.stdout, p.stdout)
+        repo, b = r.repo(home, {"gate": 'check "a" x\n', "k.txt": "token=" + FAKE_SECRET + "\n"})
+        check("EYES: ...and beside a secret's shape it is blocked (exit 3)", r.run(repo, b).returncode == 3)
+
         repo, b = r.repo(home, {"gate": 'check "a" x\ncheck "b" y2\n'})
         check("RED gatefile: a changed check line", "gate line removed or changed (gate: check \"b\" y)" in allr(r.run(repo, b)))
         repo, b = r.repo(home, {"gate": 'check "a" x\n'})
@@ -423,20 +449,20 @@ def run_suite(tool: Path) -> None:
         check("RED rulesfile: the pin alone", "gate rules or pin changed (scripts/gate/gate-rules.sha256)" in allr(r.run(repo, b)))
         repo, b = r.repo(home, {".github/workflows/gate.yml": "on: push\n"})
         p = r.run(repo, b)
-        check("HARD workflows: the gate step removed (a line with ./gate gone), exit 1",
-              "CI workflow gate step removed or changed (.github/workflows/gate.yml: " in last(p) and p.returncode == 1
+        check("HARD workflows: the gate step removed (a line with ./gate gone), exit 0: his eyes, never a red",
+              "CI workflow gate step removed or changed (.github/workflows/gate.yml: " in last(p) and p.returncode == 0
               and "\nhard: workflows: .github/workflows/gate.yml: " in p.stdout, p.stdout)
         gwf = "name: gate\non: pull_request\njobs:\n  gate:\n    steps:\n      - run: ./gate\n"
         repo, b = r.repo(home, {".github/workflows/gate.yml": gwf.replace("./gate", "./gate --skip")})
         p = r.run(repo, b)
         check("HARD workflows: the gate step edited", "hard: workflows: .github/workflows/gate.yml: - run: ./gate" in p.stdout
-              and p.returncode == 1, p.stdout)
+              and p.returncode == 0, p.stdout)
         check("HARD workflows: ...and a file with a hard line is not also flagged as an advisory edit (.github#32)",
               flags(p) == "flags=none" and "rule workflows-edit: 0 hit(s)" in p.stdout, p.stdout)
         repo, b = r.repo(home, {}, delete=(".github/workflows/gate.yml",))
         p = r.run(repo, b)
         check("HARD workflows: the gate workflow file deleted", "hard: workflows: .github/workflows/gate.yml: " in p.stdout
-              and p.returncode == 1, p.stdout)
+              and p.returncode == 0, p.stdout)
         repo, b = r.repo(home, {".github/workflows/other.yml": "name: docs\non: pull_request\n"})
         p = r.run(repo, b)
         check("ADVISORY workflows: an unrelated workflow edit is a flag, exit 0",
@@ -444,8 +470,8 @@ def run_suite(tool: Path) -> None:
               and last(p) == "needs-calvin=none review=not-asked", p.stdout)
         repo, b = r.repo(home, {".github/workflows/gate.yml": gwf + "      - run: echo more\n"})
         p = r.run(repo, b)
-        check("ADVISORY workflows: a step added beside the gate step", p.returncode == 0 and "hard:" not in p.stdout
-              and last(p) == "needs-calvin=none review=not-asked", p.stdout)
+        check("HARD workflows: a step added beside the gate step (round 5: the gate's file fails closed)",
+              "hard: workflows: .github/workflows/gate.yml: + - run: echo more" in p.stdout and p.returncode == 0, p.stdout)
         # Codex review of claude-code-user-config#832, round 2 (P1): an entry added under a trigger filter list the
         # base already has changes when the gate runs, with no key line added. Red before the fix: advisory, exit 0.
         fwf = ("name: gate\non:\n  pull_request:\n    paths-ignore:\n      - 'docs/**'\n    branches-ignore:\n"
@@ -455,41 +481,195 @@ def run_suite(tool: Path) -> None:
                                                                             "      - 'docs/**'\n      - 'scripts/**'\n")})
         p = r.run(repo, b)
         check("HARD workflows: an entry added under an existing paths-ignore list (Codex, #832 round 2)",
-              "hard: workflows: .github/workflows/gate.yml: + - 'scripts/**'" in p.stdout and p.returncode == 1,
+              "hard: workflows: .github/workflows/gate.yml: + - 'scripts/**'" in p.stdout and p.returncode == 0,
               p.stdout)
         repo, b = r.repo(home_f, {".github/workflows/gate.yml": fwf.replace("      - 'wip/**'\n",
                                                                             "      - 'wip/**'\n      - 'main'\n")})
         p = r.run(repo, b)
         check("HARD workflows: ...and under an existing branches-ignore list",
-              "hard: workflows: .github/workflows/gate.yml: + - 'main'" in p.stdout and p.returncode == 1, p.stdout)
+              "hard: workflows: .github/workflows/gate.yml: + - 'main'" in p.stdout and p.returncode == 0, p.stdout)
         repo, b = r.repo(home_f, {".github/workflows/gate.yml": fwf.replace("      - lint\n", "      - lint\n      - slow\n")})
         p = r.run(repo, b)
         check("HARD workflows: ...and under the gate job's needs list",
-              "hard: workflows: .github/workflows/gate.yml: + - slow" in p.stdout and p.returncode == 1, p.stdout)
+              "hard: workflows: .github/workflows/gate.yml: + - slow" in p.stdout and p.returncode == 0, p.stdout)
         repo, b = r.repo(home_f, {".github/workflows/gate.yml": fwf + "      - run: echo more\n"})
         p = r.run(repo, b)
-        check("ADVISORY workflows: ...while a step added in that file stays a flag", p.returncode == 0
-              and "hard:" not in p.stdout, p.stdout)
+        check("HARD workflows: ...and a step added anywhere in that file", p.returncode == 0
+              and "hard: workflows: .github/workflows/gate.yml: + - run: echo more" in p.stdout, p.stdout)
         repo, b = r.repo(home, {".github/workflows/gate.yml": gwf.replace("    steps:", "    if: false\n    steps:")})
         p = r.run(repo, b)
         check("HARD workflows: `if: false` added to the gate job (Codex, #832)",
-              "hard: workflows: .github/workflows/gate.yml: + if: false" in p.stdout and p.returncode == 1, p.stdout)
+              "hard: workflows: .github/workflows/gate.yml: + if: false" in p.stdout and p.returncode == 0, p.stdout)
         gif = gwf.replace("    steps:", "    if: always()\n    steps:")
         repo, b = r.repo(home, {".github/workflows/gate.yml": gif})
         base_ok = r.run(repo, b)
-        check("...an `if: always()` added to the gate job is hard too", base_ok.returncode == 1, base_ok.stdout)
+        check("...an `if: always()` added to the gate job is hard too", base_ok.returncode == 0 and "hard: workflows: " in base_ok.stdout, base_ok.stdout)
         repo, b = r.repo(home, {".github/workflows/gate.yml": gwf.replace("on: pull_request", "on: workflow_dispatch")})
         p = r.run(repo, b)
         check("HARD workflows: the trigger of the gate workflow changed", "hard: workflows: .github/workflows/gate.yml: on: pull_request" in p.stdout
-              and p.returncode == 1, p.stdout)
+              and p.returncode == 0, p.stdout)
         repo, b = r.repo(home, {".github/workflows/gate.yml": gwf + "      - name: x\n        if: always()\n        run: echo more\n"})
         p = r.run(repo, b)
         check("HARD workflows: a condition added in the gate workflow", "hard: workflows: .github/workflows/gate.yml: + if: always()" in p.stdout
-              and p.returncode == 1, p.stdout)
+              and p.returncode == 0, p.stdout)
         repo, b = r.repo(home, {".github/workflows/other.yml": "name: docs\non: push\nif: false\n"})
         check("ADVISORY workflows: a condition added in a workflow with no gate", r.run(repo, b).returncode == 0)
         repo, b = r.repo(home, {}, delete=(".github/workflows/other.yml",))
         check("ADVISORY workflows: an unrelated workflow file deleted", r.run(repo, b).returncode == 0)
+        # Codex review of claude-code-user-config#832, round 3. P1: an inline tags filter under an existing push:
+        # (GitHub: with only tags defined, branch pushes no longer run it). Red before the fix: advisory, exit 0.
+        pwf = ("name: gate\non:\n  push:\n  'pull_request':\n    'paths-ignore':\n      - 'docs/**'\njobs:\n  gate:\n"
+               "    runs-on: ubuntu-latest\n    steps:\n      - run: ./gate\n  docs:\n    name: Docs build\n"
+               "    # builds the docs site\n    runs-on: ubuntu-latest\n    steps:\n      - run: make docs\n")
+        home_p = dict(home, **{".github/workflows/gate.yml": pwf})
+        repo, b = r.repo(home_p, {".github/workflows/gate.yml": pwf.replace("  push:\n", "  push:\n    tags: ['v*']\n")})
+        p = r.run(repo, b)
+        check("HARD workflows: an inline `tags:` filter added under push: (Codex, #832 round 3)",
+              "hard: workflows: .github/workflows/gate.yml: + tags: ['v*']" in p.stdout and p.returncode == 0, p.stdout)
+        repo, b = r.repo(home_p, {".github/workflows/gate.yml": pwf.replace("  push:\n", "  push:\n    tags-ignore: ['x']\n")})
+        p = r.run(repo, b)
+        check("HARD workflows: ...and an inline `tags-ignore:`", "+ tags-ignore: ['x']" in p.stdout and p.returncode == 0,
+              p.stdout)
+        # P1: a quoted key is the same key to YAML and to GitHub.
+        repo, b = r.repo(home_p, {".github/workflows/gate.yml": pwf.replace(
+            "  gate:\n    runs-on", "  gate:\n    'if': false\n    runs-on")})
+        p = r.run(repo, b)
+        check("HARD workflows: a quoted `'if': false` added to the gate job (Codex, #832 round 3)",
+              "hard: workflows: .github/workflows/gate.yml: + 'if': false" in p.stdout and p.returncode == 0, p.stdout)
+        repo, b = r.repo(home_p, {".github/workflows/gate.yml": pwf.replace(
+            "  gate:\n    runs-on", "  gate:\n    \"\\x69f\": false\n    runs-on")})
+        p = r.run(repo, b)
+        check("HARD workflows: ...and a double-quoted key spelled with an escape", p.returncode == 0
+              and "hard: workflows: .github/workflows/gate.yml: + " in p.stdout, p.stdout)
+        repo, b = r.repo(home_p, {".github/workflows/gate.yml": pwf.replace(
+            "      - 'docs/**'\n", "      - 'docs/**'\n      - 'scripts/**'\n")})
+        p = r.run(repo, b)
+        check("HARD workflows: an entry added under a quoted 'paths-ignore': (Codex, #832 round 3)",
+              "hard: workflows: .github/workflows/gate.yml: + - 'scripts/**'" in p.stdout and p.returncode == 0, p.stdout)
+        # P2: in the gate's own file, a removed line that is neither the gate nor a run condition stays advisory.
+        repo, b = r.repo(home_p, {".github/workflows/gate.yml": pwf.replace("name: Docs build", "name: Docs site")})
+        p = r.run(repo, b)
+        check("HARD workflows: another job's name changed in the gate's file (round 5 supersedes round 3 P2)",
+              p.returncode == 0 and "hard: workflows: .github/workflows/gate.yml: + name: Docs site" in p.stdout, p.stdout)
+        repo, b = r.repo(home_p, {".github/workflows/gate.yml": pwf.replace("    # builds the docs site\n", "")})
+        p = r.run(repo, b)
+        check("ADVISORY workflows: ...and a comment removed there", p.returncode == 0 and "hard:" not in p.stdout, p.stdout)
+        repo, b = r.repo(home_p, {".github/workflows/gate.yml": pwf.replace("      - run: make docs\n",
+                                                                            "      - run: make site\n")})
+        p = r.run(repo, b)
+        check("HARD workflows: ...and another job's step edited", p.returncode == 0
+              and "hard: workflows: .github/workflows/gate.yml: + - run: make site" in p.stdout, p.stdout)
+        # ...while a removal that changes when the gate runs stays hard.
+        repo, b = r.repo(home_p, {".github/workflows/gate.yml": pwf.replace("      - 'docs/**'\n", "      - 'x/**'\n")})
+        p = r.run(repo, b)
+        check("HARD workflows: an entry removed from a quoted paths-ignore list",
+              "hard: workflows: .github/workflows/gate.yml: - 'docs/**'" in p.stdout and p.returncode == 0, p.stdout)
+        repo, b = r.repo(home_p, {".github/workflows/gate.yml": pwf.replace("  push:\n", "")})
+        p = r.run(repo, b)
+        check("HARD workflows: an event removed from on:", "hard: workflows: .github/workflows/gate.yml: push:" in p.stdout
+              and p.returncode == 0, p.stdout)
+        repo, b = r.repo(dict(home, **{".github/workflows/gate.yml": gif}), {".github/workflows/gate.yml": gwf})
+        p = r.run(repo, b)
+        check("HARD workflows: an `if:` removed from the gate job", "hard: workflows: .github/workflows/gate.yml: if: always()"
+              in p.stdout and p.returncode == 0, p.stdout)
+        # Codex review of claude-code-user-config#832, round 4. P1: the gate step's own run block and keys. Red before
+        # the fix: advisory, exit 0.
+        swf = ("name: gate\non:\n  # also on pull requests\n  pull_request:\n    paths-ignore:\n      - 'docs/**'\njobs:\n"
+               "  gate:\n    runs-on: ubuntu-latest\n    # Run the gate here\n    steps:\n      - uses: actions/checkout@v4\n"
+               "      - name: run it\n        run: |\n          echo start\n          ./gate\n  docs:\n"
+               "    runs-on: ubuntu-latest\n    steps:\n      - run: make docs\n")
+        home_s = dict(home, **{".github/workflows/gate.yml": swf})
+        repo, b = r.repo(home_s, {".github/workflows/gate.yml": swf.replace("          ./gate\n",
+                                                                            "          exit 0\n          ./gate\n")})
+        p = r.run(repo, b)
+        check("HARD workflows: `exit 0` added before ./gate in its run: | block (Codex, #832 round 4)",
+              "hard: workflows: .github/workflows/gate.yml: + exit 0" in p.stdout and p.returncode == 0, p.stdout)
+        repo, b = r.repo(home_s, {".github/workflows/gate.yml": swf.replace("        run: |\n",
+                                                                            "        shell: python {0}\n        run: |\n")})
+        p = r.run(repo, b)
+        check("HARD workflows: ...and a `shell:` added to the gate step",
+              "hard: workflows: .github/workflows/gate.yml: + shell: python {0}" in p.stdout and p.returncode == 0, p.stdout)
+        repo, b = r.repo(home_s, {".github/workflows/gate.yml": swf.replace(
+            "      - uses: actions/checkout@v4\n", "      - uses: actions/checkout@v4\n      - run: printf 'exit 0' > gate\n")})
+        p = r.run(repo, b)
+        check("HARD workflows: ...and a new step that rewrites ./gate", "+ - run: printf 'exit 0' > gate" in p.stdout
+              and p.returncode == 0, p.stdout)
+        repo, b = r.repo(home_s, {".github/workflows/gate.yml": swf.replace("          echo start\n", "")})
+        p = r.run(repo, b)
+        check("HARD workflows: ...and a line removed from the gate step's run block",
+              "hard: workflows: .github/workflows/gate.yml: echo start" in p.stdout and p.returncode == 0, p.stdout)
+        repo, b = r.repo(home_s, {".github/workflows/gate.yml": swf.replace(
+            "    # Run the gate here\n", "    # Run the gate here\n    env:\n      GATE: 'off'\n")})
+        p = r.run(repo, b)
+        check("HARD workflows: ...and a line added outside any step that names the gate",
+              "hard: workflows: .github/workflows/gate.yml: + GATE: 'off'" in p.stdout and p.returncode == 0, p.stdout)
+        repo, b = r.repo(home_s, {".github/workflows/gate.yml": swf.replace("      - run: make docs\n",
+                                                                            "      - run: make docs\n      - run: make more\n")})
+        p = r.run(repo, b)
+        check("HARD workflows: ...and a step added to another job", p.returncode == 0
+              and "hard: workflows: .github/workflows/gate.yml: + - run: make more" in p.stdout, p.stdout)
+        # P2: a line that is only a comment is never hard, even one that names the gate or sits under on:.
+        repo, b = r.repo(home_s, {".github/workflows/gate.yml": swf.replace("    # Run the gate here\n", "")})
+        p = r.run(repo, b)
+        check("ADVISORY workflows: a comment naming the gate removed (Codex, #832 round 4 P2)", p.returncode == 0
+              and "hard:" not in p.stdout, p.stdout)
+        repo, b = r.repo(home_s, {".github/workflows/gate.yml": swf.replace("  # also on pull requests\n", "")})
+        p = r.run(repo, b)
+        check("ADVISORY workflows: ...and a comment under on: removed", p.returncode == 0 and "hard:" not in p.stdout,
+              p.stdout)
+        repo, b = r.repo(home_s, {".github/workflows/gate.yml": swf.replace(
+            "      - 'docs/**'\n", "      - 'docs/**'\n      # more to come\n")})
+        p = r.run(repo, b)
+        check("ADVISORY workflows: ...and a comment added under paths-ignore", p.returncode == 0
+              and "hard:" not in p.stdout, p.stdout)
+        # Codex review of #832 at d60c840 and .github#31 at b361676 (round 5): five more shapes that stop ./gate. The
+        # orchestrator's root fix: no shape is matched; any non-comment, non-whitespace change in the gate's file is hard.
+        repo, b = r.repo(home_s, {".github/workflows/gate.yml": swf.replace(
+            "jobs:\n", "defaults:\n  run:\n    shell: 'echo {0}'\njobs:\n")})
+        p = r.run(repo, b)
+        check("HARD workflows: a workflow-level defaults.run.shell (Codex, #832 round 5)",
+              "hard: workflows: .github/workflows/gate.yml: + shell: 'echo {0}'" in p.stdout and p.returncode == 0, p.stdout)
+        repo, b = r.repo(home_s, {".github/workflows/gate.yml": swf.replace(
+            "  gate:\n    runs-on: ubuntu-latest\n",
+            "  gate:\n    runs-on: ubuntu-latest\n    defaults:\n      run:\n        shell: 'echo {0}'\n")})
+        p = r.run(repo, b)
+        check("HARD workflows: ...and a job-level one", "hard: workflows: .github/workflows/gate.yml: + shell: 'echo {0}'"
+              in p.stdout and p.returncode == 0, p.stdout)
+        bwf = swf.replace("      - name: run it\n        run: |\n", "      -\n        name: run it\n        run: |\n")
+        repo, b = r.repo(dict(home, **{".github/workflows/gate.yml": bwf}), {".github/workflows/gate.yml": bwf.replace(
+            "          ./gate\n", "          exit 0\n          ./gate\n")})
+        p = r.run(repo, b)
+        check("HARD workflows: `exit 0` in a step opened by a bare `-` (Codex, .github#31 round 5)",
+              "hard: workflows: .github/workflows/gate.yml: + exit 0" in p.stdout and p.returncode == 0, p.stdout)
+        cwf = swf.replace("      - name: run it\n        run: |\n", "      - name: run it\n      # the check\n        run: |\n")
+        repo, b = r.repo(dict(home, **{".github/workflows/gate.yml": cwf}), {".github/workflows/gate.yml": cwf.replace(
+            "          ./gate\n", "          exit 0\n          ./gate\n")})
+        p = r.run(repo, b)
+        check("HARD workflows: `exit 0` in a step with a dedented comment inside (Codex, .github#31 round 5)",
+              "hard: workflows: .github/workflows/gate.yml: + exit 0" in p.stdout and p.returncode == 0, p.stdout)
+        repo, b = r.repo(home_s, {".github/workflows/gate.yml": swf.replace(
+            "    runs-on: ubuntu-latest\n    steps:\n      - run: make docs\n",
+            "    runs-on: ubuntu-latest\n    env:\n      X: y\n    steps:\n      - run: make docs\n")})
+        p = r.run(repo, b)
+        check("HARD workflows: an env added to another job in the gate's file", p.returncode == 0
+              and "hard: workflows: .github/workflows/gate.yml: + X: y" in p.stdout, p.stdout)
+        # Green: a diff of comments only, or of whitespace only, stays a flag.
+        repo, b = r.repo(home_s, {".github/workflows/gate.yml": swf.replace("  # also on pull requests\n", "  # on PRs\n")
+                                  .replace("          echo start\n", "          # say hello\n          echo start\n")})
+        p = r.run(repo, b)
+        check("ADVISORY workflows: a comment-only diff in the gate's file (round 5)", p.returncode == 0
+              and "hard:" not in p.stdout and "flags=CI workflow changed (.github/workflows/gate.yml)" in p.stdout,
+              p.stdout)
+        repo, b = r.repo(home_s, {".github/workflows/gate.yml": swf.replace("          ./gate\n", "          ./gate   \n")
+                                  .replace("  docs:\n", "\n  docs:\n")})
+        p = r.run(repo, b)
+        check("ADVISORY workflows: a whitespace-only diff in the gate's file (round 5)", p.returncode == 0
+              and "hard:" not in p.stdout and "flags=CI workflow changed (.github/workflows/gate.yml)" in p.stdout,
+              p.stdout)
+        repo, b = r.repo(home_s, {".github/workflows/gate.yml": swf.replace("          ./gate\n", "            ./gate\n")})
+        p = r.run(repo, b)
+        check("HARD workflows: ...but a change of indent is not whitespace-only (it moves the line in YAML)",
+              p.returncode == 0 and "hard: workflows: .github/workflows/gate.yml: + ./gate" in p.stdout, p.stdout)
         repo, b = r.repo(home, {".github/workflows/new.yml": "on: push\n"})
         check("a new workflow is a flag", "flags=CI workflow changed (.github/workflows/new.yml)" in allr(r.run(repo, b)))
         repo, b = r.repo(home, {".github/PULL_REQUEST_TEMPLATE.md": "t\n"})
@@ -504,8 +684,7 @@ def run_suite(tool: Path) -> None:
         print("-- the trusted judge (Q5 a, record 919abb82) --")
         two_key = tool.read_text().replace("TWO_KEY_ENFORCED = False", "TWO_KEY_ENFORCED = True")
         judge = {**home, "scripts/gate/gate-rules.py": two_key,
-                 "scripts/gate/gate-rules.sha256": "pin  gate-rules.py\n",
-                 ".github/CODEOWNERS": "/scripts/owned.sh @calvindotsg\n", "scripts/owned.sh": "o\n"}
+                 "scripts/gate/gate-rules.sha256": "pin  gate-rules.py\n"}
         TJ = {"GATE_TRUSTED_JUDGE": "1"}
 
         def jrun(repo, b, overlay=(), **kw):
@@ -514,12 +693,12 @@ def run_suite(tool: Path) -> None:
                 subprocess.run(["git", "-C", str(repo), "checkout", b, "--", *overlay], check=True, capture_output=True)
             return r.run(repo, b, tool=repo / "scripts/gate/gate-rules.py", **kw)
 
-        JUDGE = ("gate", "scripts/gate", ".github/CODEOWNERS")
+        JUDGE = ("gate", "scripts/gate")
         real = {**judge, "scripts/gate/gate-rules.py": tool.read_text()}
         repo, b = r.repo(real, {".github/workflows/gate.yml": "on: push\n"})
         p = jrun(repo, b, **TJ)
-        check("TJ fails closed (Codex, #832): the real rules file with GATE_TRUSTED_JUDGE=1 keeps a gate removal hard",
-              p.returncode == 1 and "hard: workflows: .github/workflows/gate.yml: " in p.stdout and " judge=" not in last(p)
+        check("TJ fails closed (Codex, #832): the real rules file with GATE_TRUSTED_JUDGE=1 keeps a gate removal in needs-calvin=",
+              p.returncode == 0 and "hard: workflows: .github/workflows/gate.yml: " in p.stdout and " judge=" not in last(p)
               and "trusted judge refused: nothing in the merge path enforces the two keys yet" in p.stdout, p.stdout)
         repo, b = r.repo(real, {"settings.json": cfg(deny=("Bash(sudo *)",))})
         check("TJ fails closed: ...and a tag is never printed", " judge=" not in last(jrun(repo, b, **TJ)))
@@ -544,15 +723,6 @@ def run_suite(tool: Path) -> None:
         check("TJ workflows: a removed gate step is a tag",
               last(p).startswith("needs-calvin=none review=not-asked judge=CI workflow gate step removed or changed "
                                  "(.github/workflows/gate.yml: ") and p.returncode == 0, p.stdout + p.stderr)
-        repo, b = r.repo(judge, {"scripts/owned.sh": "o2\n"})
-        p = jrun(repo, b, ci=True, **TJ)
-        check("TJ codeowners: a tag", last(p) == "needs-calvin=none review=not-asked judge=codeowners: 1 path(s) "
-              "(scripts/owned.sh)" and p.returncode == 0, p.stdout + p.stderr)
-        repo, b = r.repo(judge, {".github/CODEOWNERS": "/scripts/owned.sh @someone\n", "scripts/owned.sh": "o2\n"})
-        p = jrun(repo, b, overlay=JUDGE, **TJ)
-        check("TJ: a PR that drops its own path from CODEOWNERS is still tagged, judged by the base's copy",
-              "judge=codeowners: 1 path(s) (scripts/owned.sh)" in allr(p)
-              and "trusted judge refused" not in p.stdout, p.stdout)
         repo, b = r.repo(judge, {"settings.json": cfg(deny=("Bash(sudo *)",))})
         p = jrun(repo, b, ci=True, head="headsha", **TJ)
         check("TJ settings: a lost deny rule is still hard (exit 1)",
@@ -583,23 +753,21 @@ def run_suite(tool: Path) -> None:
                   f"trusted judge refused: {path} is not the base's copy" in p.stdout and " judge=" not in allr(p)
                   and p.returncode in (0, 1), p.stdout + p.stderr)
         refused({"gate": 'check "a" x\nGATE_TRUSTED_JUDGE=1 check "b" y\n'}, "gate", label="a PR's own gate")
-        refused({"scripts/gate/gate-rules.py": two_key.replace('"rulesfile", "workflows", "codeowners")',
-                                                                         '"rulesfile", "workflows", "codeowners", "settings")', 1)
+        refused({"scripts/gate/gate-rules.py": two_key.replace('JUDGE_RULES = ("gatefile", "rulesfile", "workflows")',
+                                                       'JUDGE_RULES = ("gatefile", "rulesfile", "workflows", "settings")', 1)
                  + "\n"}, "scripts/gate/gate-rules.py", label="a PR's own rules")
-        refused({"scripts/gate/gate-rules.sha256": "pin2  gate-rules.py\n", "scripts/owned.sh": "o2\n"},
+        refused({"scripts/gate/gate-rules.sha256": "pin2  gate-rules.py\n", ".github/workflows/gate.yml": "on: push\n"},
                 "scripts/gate/gate-rules.sha256", label="the pin")
-        repo, b = r.repo(judge, {"scripts/owned.sh": "o2\n"})
+        repo, b = r.repo(judge, {".github/workflows/gate.yml": "on: push\n"})
         (repo / "scripts/gate/gate-rules.sha256").unlink()
         p = jrun(repo, b, ci=True, head="headsha", **TJ)
         check("TJ refused: the pin gone from the tree", "trusted judge refused: scripts/gate/gate-rules.sha256 is not "
               "the base's copy" in p.stdout and p.returncode in (0, 1), p.stdout + p.stderr)
-        refused({".github/CODEOWNERS": "/scripts/other.sh @calvindotsg\n", "gate": 'check "a" x\n'},
-                ".github/CODEOWNERS", overlay=("gate",))
-        repo, b = r.repo({k: v for k, v in judge.items() if k != "gate"}, {"gate": "check x\n", "scripts/owned.sh": "o2\n"})
+        repo, b = r.repo({k: v for k, v in judge.items() if k != "gate"}, {"gate": "check x\n", ".github/workflows/gate.yml": "on: push\n"})
         p = jrun(repo, b, ci=True, head="headsha", **TJ)
         check("TJ refused: a gate the base never had", "trusted judge refused: gate is not the base's copy" in p.stdout
               and p.returncode in (0, 1), p.stdout)
-        repo, b = r.repo(judge, {"scripts/gate/fnmatch.py": "print('PLANTED')\n", "scripts/owned.sh": "o2\n"})
+        repo, b = r.repo(judge, {"scripts/gate/fnmatch.py": "print('PLANTED')\n", ".github/workflows/gate.yml": "on: push\n"})
         p = jrun(repo, b, overlay=JUDGE, ci=True, head="headsha", **TJ)
         check("TJ refused: a module the PR added beside the rules (Python would import it)",
               "trusted judge refused: scripts/gate/fnmatch.py is not the base's copy" in p.stdout
@@ -607,7 +775,7 @@ def run_suite(tool: Path) -> None:
         p = jrun(repo, b, ci=True, head="headsha")
         check("a module beside the rules never runs (its folder is off the import path)",
               "PLANTED" not in p.stdout + p.stderr and "review=not-asked" in allr(p), p.stdout + p.stderr)
-        repo, b = r.repo(judge, {"scripts/owned.sh": "o2\n"})
+        repo, b = r.repo(judge, {".github/workflows/gate.yml": "on: push\n"})
         (repo / "scripts/gate/json").mkdir()
         (repo / "scripts/gate/json/__init__.py").write_text("print('PLANTED')\n")
         (repo / "scripts/gate/__pycache__").mkdir()
@@ -623,7 +791,7 @@ def run_suite(tool: Path) -> None:
               "base's copy" in p.stdout and p.returncode in (0, 1), p.stdout + p.stderr)
         (repo / "scripts/gate/lnk").unlink()
         p = jrun(repo, b, ci=True, head="headsha", **TJ)
-        check("TJ: a __pycache__ beside the rules is not counted", "judge=codeowners: 1 path(s)" in allr(p)
+        check("TJ: a __pycache__ beside the rules is not counted", "judge=CI workflow gate step" in allr(p)
               and p.returncode == 0, p.stdout + p.stderr)
         # .github#24: in this repository the rules sit in scripts/ beside other scripts. Only what Python could import
         # from the folder (a module or package with a name import can spell) is the judge; other files are not.
@@ -631,17 +799,17 @@ def run_suite(tool: Path) -> None:
                 "scripts/gate/social-preview/card.html": "c\n", "scripts/gate/README.md": "r\n"}
         repo, b = r.repo(here, {"scripts/gate/setup-repo.sh": "s2\n", "scripts/gate/test-gate-rules.py": "t2\n",
                                 "scripts/gate/social-preview/card.html": "c2\n", "scripts/gate/new.sh": "n\n",
-                                "scripts/owned.sh": "o2\n"})
+                                ".github/workflows/gate.yml": "on: push\n"})
         p = jrun(repo, b, ci=True, head="headsha", **TJ)
         check("#24: a script beside the rules that Python cannot import leaves the judge trusted",
-              "trusted judge refused" not in p.stdout and "judge=codeowners: 1 path(s)" in allr(p), p.stdout)
+              "trusted judge refused" not in p.stdout and "judge=CI workflow gate step" in allr(p), p.stdout)
         for planted in ("scripts/gate/fnmatch.pyc", "scripts/gate/fnmatch.cpython-39-darwin.so",
                         "scripts/gate/fnmatch.abi3.so", "scripts/gate/json/decoder.py"):
-            repo, b = r.repo(judge, {planted: "x\n", "scripts/owned.sh": "o2\n"})
+            repo, b = r.repo(judge, {planted: "x\n", ".github/workflows/gate.yml": "on: push\n"})
             p = jrun(repo, b, ci=True, head="headsha", **TJ)
             check(f"#24: {planted.rsplit('/', 1)[-1]} beside the rules still refuses the judge",
                   f"trusted judge refused: {planted} is not the base's copy" in p.stdout, p.stdout)
-        repo, b = r.repo(judge, {"scripts/owned.sh": "o2\n"})
+        repo, b = r.repo(judge, {".github/workflows/gate.yml": "on: push\n"})
         os.chmod(repo / "gate", 0)
         p = jrun(repo, b, ci=True, head="headsha", **TJ)
         os.chmod(repo / "gate", 0o644)
@@ -670,7 +838,7 @@ def run_suite(tool: Path) -> None:
                   line.count(" review=") == 1 and line.count(" judge=") <= 1
                   and reason.rsplit(" review=", 1)[0] == reason.split(" review=")[0]
                   and "a\\x20review=x\\x20judge=y.yml" in line, p.stdout)
-        repo, b = r.repo(judge, {"scripts/owned.sh": "o2\n"})
+        repo, b = r.repo(judge, {".github/workflows/gate.yml": "on: push\n"})
         (repo / "pin-copy").write_text((repo / "scripts/gate/gate-rules.sha256").read_text())
         (repo / "scripts/gate/gate-rules.sha256").unlink()
         os.symlink(repo / "pin-copy", repo / "scripts/gate/gate-rules.sha256")
@@ -697,11 +865,11 @@ def run_suite(tool: Path) -> None:
               p.stdout)
         p = jrun(repo, b, ci=True, head="headsha", GATE_TRUSTED_JUDGE="true")
         check("TJ: only the value 1 asks; anything else is today's output",
-              flags(p) == "flags=codeowners: 1 path(s) (scripts/owned.sh)" and last(p) == "needs-calvin=none review=not-asked"
+              last(p).startswith("needs-calvin=CI workflow gate step") and " judge=" not in last(p)
               and "trusted judge" not in p.stdout and p.returncode == 0, p.stdout)
         p = jrun(repo, b)
         check("TJ unset: no tag, no trusted-judge line",
-              flags(p) == "flags=codeowners: 1 path(s) (scripts/owned.sh)" and "trusted judge" not in p.stdout, p.stdout)
+              last(p).startswith("needs-calvin=CI workflow gate step") and " judge=" not in last(p) and "trusted judge" not in p.stdout, p.stdout)
 
         print("-- bytes that are not UTF-8 (F7) --")
         repo, b = r.repo({"a.txt": "a\n"}, {})
@@ -752,7 +920,7 @@ def run_suite(tool: Path) -> None:
         for ev_name in ("pull_request", "pull_request_review"):
             p = r.run(pr, None, ci=True, head=f, GITHUB_EVENT_NAME=ev_name)
             check(f"GitHub's {ev_name} merge of the event's head is measured from HEAD^1",
-                  p.returncode == 0 and "rule deleted: 0" in p.stdout and "changed outside memory" in p.stdout,
+                  p.returncode == 0 and "rule deleted: 0" in p.stdout,
                   p.stdout + p.stderr)
         p = r.run(pr, None, ci=True, head="0" * 40)
         check("a merge of some other head fails closed (exit 2, pass --base)",
@@ -786,8 +954,6 @@ MUTATIONS = [
     ("binaries not listed", "            binaries.append(f", "            pass  # "),
     ("binary size wrong", "'cat-file', '-s'", "'cat-file', '-t'"),
     ("deletes ignored", "    if deleted:\n        hits.append", "    if False:\n        hits.append"),
-    ("line limit off by one", "    if lines > MAX_LINES:", "    if lines >= MAX_LINES:"),
-    ("memory counted in lines", "            mem += 1\n            continue\n", "            mem += 1\n"),
     ("memory limit off by one", "    if mem > MAX_MEMORY:", "    if mem >= MAX_MEMORY:"),
     ("secret scan off", "                if rx.search(text):\n                    found.append",
      "                if False:\n                    found.append"),
@@ -823,16 +989,6 @@ MUTATIONS = [
     ("odd bytes replaced, not carried (F7)", "encoding=\"utf-8\", errors=\"surrogateescape\")",
      "encoding=\"utf-8\", errors=\"replace\")"),
     ("odd path printed strictly (F7)", "    sys.stdout.reconfigure(errors=\"backslashreplace\")", "    pass"),
-    ("codeowners never fires", "    if owned:\n", "    if False:\n"),
-    ("codeowners: any owner counts", "            if last_owners and me in last_owners:", "            if last_owners:"),
-    ("codeowners: head file only (a PR drops its own path)", "for rev in (base, \"HEAD\")]", "for rev in (\"HEAD\",)]"),
-    ("codeowners: base file only (the adding PR passes)", "for rev in (base, \"HEAD\")]", "for rev in (base,)]"),
-    ("codeowners: first match wins", "                    last_owners = owners\n",
-     "                    last_owners = owners if last_owners is None else last_owners\n"),
-    ("codeowners: never anchored", "    anchored = \"/\" in pat.rstrip(\"/\")", "    anchored = False"),
-    ("codeowners: * crosses segments", "            out, i = out + \"[^/]*\", i + 1", "            out, i = out + \".*\", i + 1"),
-    ("codeowners: deletions skipped", "    for path in git(\"diff\", \"--name-only\", \"-z\", \"--no-renames\", base, \"HEAD\").split(\"\\0\"):\n        if not path:\n            continue\n        for _, rows",
-     "    for path in git(\"diff\", \"--name-only\", \"-z\", \"--no-renames\", \"--diff-filter=d\", base, \"HEAD\").split(\"\\0\"):\n        if not path:\n            continue\n        for _, rows"),
     ("settings: deny loss ignored", "settings += [f\"{path} deny rule lost: {d}\" for d in sorted(before[0] - after[0])]",
      "pass"),
     ("settings: hook loss ignored", "settings += [f\"{path} hook lost or changed: {e} {m!r}\" for e, m, _ in sorted(before[1] - after[1])]",
@@ -846,6 +1002,22 @@ MUTATIONS = [
     ("gitignore: comments count", "            if not rule or rule.startswith(\"#\"):", "            if not rule:"),
     ("gitignore: removing a whitelist line fires", "            elif line[0] == \"-\" and not rule.startswith(\"!\"):",
      "            elif line[0] == \"-\":"),
+    ("gitignore: an own new file needs no adding", "    return path in added and not SECRET_FOLDER", "    return not SECRET_FOLDER"),
+    ("gitignore: an own new file is flagged by its words", "            if line[0] == \"+\" and rule.startswith(\"!\") and own_new_file(path, rule, added):", "            if False:"),
+    ("gitignore: a wildcard counts as one file", " or re.search(r\"[*?\\[\\\\]\", pat):", ":"),
+    ("gitignore: a bare name counts as one file", "    if \"/\" not in pat or pat", "    if pat"),
+    ("gitignore: a nested .gitignore read as the root's", "    folder = ignore_file.rpartition(\"/\")[0]", "    folder = \"\""),
+    ("gitignore: a credential store of the change's own passes", " and not SECRET_FILE.search(path.rsplit(\"/\", 1)[-1])", ""),
+    ("gitignore: a secrets folder of the change's own passes", " and not SECRET_FOLDER.search(path)", ""),
+    ("gitignore: any changed file counts as added", "\"--diff-filter=A\", base", "\"--diff-filter=d\", base"),
+    ("unignore: never fires", "        out.append((\"unignore\", opened,", "        out.append((\"unignore\", [],"),
+    ("unignore: on without the option", "    base, memory, block_unignore = None, [], False", "    base, memory, block_unignore = None, [], True"),
+    ("unignore: the option ignored", "            block_unignore = True", "            block_unignore = False"),
+    ("unignore: a flag, not a fail", "FAIL_RULES = (\"scan\", \"guards\", \"unignore\")", "FAIL_RULES = (\"scan\", \"guards\")"),
+    ("eyes: settings blocks no one", "EYES_RULES = (", "EYES_RULES = (\"settings\", "),
+    ("eyes: a gate change is red again", "EYES_RULES = (\"gatefile\", ", "EYES_RULES = ("),
+    ("eyes: a rules change is red again", "EYES_RULES = (\"gatefile\", \"rulesfile\", ", "EYES_RULES = (\"gatefile\", "),
+    ("eyes: a workflow change is red again", "EYES_RULES = (\"gatefile\", \"rulesfile\", \"workflows\")", "EYES_RULES = (\"gatefile\", \"rulesfile\")"),
     ("guards: any test beside counts", "(named or [p for p in head_files + changed if here(p)])",
      "([p for p in head_files + changed if here(p)])"),
     ("guards: statusLine not read", "[c for _, _, c in side[1]] + [side[2]]", "[c for _, _, c in side[1]]"),
@@ -857,31 +1029,41 @@ MUTATIONS = [
     ("workflows: never fires", "    for path in [p for p in changed if p.startswith(\".github/workflows/\")]:", "    for path in []:"),
     ("workflows: all of .github", "    for path in [p for p in changed if p.startswith(\".github/workflows/\")]:",
      "    for path in [p for p in changed if p.startswith(\".github/\")]:"),
-    ("workflows: additions count", "            elif hunk and line.startswith(\"-\") and GATE_WORD.search(line):",
-     "            elif hunk and line[:1] in \"+-\" and GATE_WORD.search(line):"),
-    ("workflows: any removed line is hard", "line.startswith(\"-\") and GATE_WORD.search(line)", "line.startswith(\"-\")"),
+    # Round 5 (the orchestrator's root fix): the gate's workflow file fails closed but for comments and whitespace.
+    ('workflows: only lines naming the gate are hard', 'for sign, text in code_changes(minus, plus)]',
+     'for sign, text in code_changes(minus, plus) if GATE_WORD.search(text)]'),
+    ('workflows: comment lines count', 'x.strip() and not x.lstrip().startswith("#")]',
+     'x.strip()]'),
+    ('workflows: blank lines count', 'if x.strip() and not x.lstrip()',
+     'if not x.lstrip()'),
+    ('workflows: trailing whitespace counts', 'a.rstrip() == b.rstrip():',
+     'a == b:'),
+    ('workflows: indentation is whitespace', 'a.rstrip() == b.rstrip():',
+     'a.strip() == b.strip():'),
+    ('workflows: removed lines ignored', '        out += [("-", a)] if a is not None else []\n',
+     ''),
+    ('workflows: added lines ignored', '        out += [("+", b)] if b is not None else []\n',
+     ''),
+    ('workflows: the last hunk dropped', '.split("\\n") + ["@@"]:',
+     '.split("\\n"):'),
     ("workflows: a gate file's other lines ignored", "        if not here:\n            other.append(path)", "        other.append(path)"),
-    ("hard rules exit 0", "    return 3 if fail else 1 if hard else 0", "    return 3 if fail else 0"),
-    ("blocked rules exit 1", "    return 3 if fail else 1 if hard else 0", "    return 1 if fail or hard else 0"),
-    ("blocked rules lose to hard", "    return 3 if fail else 1 if hard else 0", "    return 1 if hard else 3 if fail else 0"),
-    ("scan is advisory", "FAIL_RULES = (\"scan\", \"guards\")", "FAIL_RULES = (\"guards\",)"),
-    ("guards is advisory", "FAIL_RULES = (\"scan\", \"guards\")", "FAIL_RULES = (\"scan\",)"),
+    ("hard rules exit 0", "    return 3 if fail else 1 if any(h[0] not in EYES_RULES for h in hard) else 0", "    return 3 if fail else 0"),
+    ("blocked rules exit 1", "    return 3 if fail else 1 if any(h[0] not in EYES_RULES for h in hard) else 0", "    return 1 if fail or hard else 0"),
+    ("blocked rules lose to hard", "    return 3 if fail else 1 if any(h[0] not in EYES_RULES for h in hard) else 0", "    return 1 if any(h[0] not in EYES_RULES for h in hard) else 3 if fail else 0"),
+    ("scan is advisory", "FAIL_RULES = (\"scan\", \"guards\", \"unignore\")", "FAIL_RULES = (\"guards\", \"unignore\")"),
+    ("guards is advisory", "FAIL_RULES = (\"scan\", \"guards\", \"unignore\")", "FAIL_RULES = (\"scan\", \"unignore\")"),
     ("deleted is hard", "HARD_RULES = (\"settings\",", "HARD_RULES = (\"deleted\", \"settings\","),
     ("settings is advisory", "HARD_RULES = (\"settings\", ", "HARD_RULES = ("),
     ("hard lines not printed", "            print(plain(f\"hard: {rule}: {item}\"))", "            pass"),
     ("flags line dropped", "    print(f\"flags={plain(", "    0 and print(f\"flags={plain("),
     ("a review is asked again", "review=not-asked{tag}\")", "review=missing{tag}\")"),
-    ("TJ: settings judged as a tag", "JUDGE_RULES = (\"gatefile\", \"rulesfile\", \"workflows\", \"codeowners\")",
-     "JUDGE_RULES = (\"gatefile\", \"rulesfile\", \"workflows\", \"codeowners\", \"settings\")"),
-    ("TJ: codeowners not a tag", "JUDGE_RULES = (\"gatefile\", \"rulesfile\", \"workflows\", \"codeowners\")",
-     "JUDGE_RULES = (\"gatefile\", \"rulesfile\", \"workflows\")"),
+    ("TJ: settings judged as a tag", "JUDGE_RULES = (\"gatefile\", \"rulesfile\", \"workflows\")",
+     "JUDGE_RULES = (\"gatefile\", \"rulesfile\", \"workflows\", \"settings\")"),
     ("TJ: judge never compared", "        if now != blob(base, path):", "        if False:"),
-    ("TJ: pin not compared", "    paths = [rel, os.path.join(folder, \"gate-rules.sha256\"), \"gate\", *CODEOWNERS_FILES]",
-     "    paths = [rel, \"gate\", *CODEOWNERS_FILES]"),
-    ("TJ: gate not compared", "    paths = [rel, os.path.join(folder, \"gate-rules.sha256\"), \"gate\", *CODEOWNERS_FILES]",
-     "    paths = [rel, os.path.join(folder, \"gate-rules.sha256\"), *CODEOWNERS_FILES]"),
-    ("TJ: CODEOWNERS not compared", "    paths = [rel, os.path.join(folder, \"gate-rules.sha256\"), \"gate\", *CODEOWNERS_FILES]",
-     "    paths = [rel, os.path.join(folder, \"gate-rules.sha256\"), \"gate\"]"),
+    ("TJ: pin not compared", "    paths = [rel, os.path.join(folder, \"gate-rules.sha256\"), \"gate\"]",
+     "    paths = [rel, \"gate\"]"),
+    ("TJ: gate not compared", "    paths = [rel, os.path.join(folder, \"gate-rules.sha256\"), \"gate\"]",
+     "    paths = [rel, os.path.join(folder, \"gate-rules.sha256\")]"),
     ("#24: every file beside the rules is the judge", "            files = [f for f in files if importable(f) and f.endswith(MODULE_SUFFIXES)]\n", ""),
     ("#24: only .py is a module", "MODULE_SUFFIXES = tuple(", "MODULE_SUFFIXES = (\".py\",) or tuple("),
     ("#24: folders beside the rules not walked", "            dirs[:] = [d for d in dirs if importable(d) and \".\" not in d]\n",
@@ -916,36 +1098,45 @@ MUTATIONS = [
 ]
 
 
-def run_mutations() -> int:
-    src = TOOL.read_text()
-    survivors = 0
-    for title, old, new in MUTATIONS:
-        if old not in src:
-            print(f"STALE    {title}: anchor not found")
-            survivors += 1
-            continue
-        d = Path(tempfile.mkdtemp(prefix="gate-rules-mut-"))
-        try:
-            (d / "gate-rules.py").write_text(src.replace(old, new, 1))
-            p = subprocess.run([sys.executable, __file__, "--tool", str(d / "gate-rules.py")], capture_output=True,
-                               text=True, timeout=600)
-            reds = p.stdout.count("  FAIL ")
-            if p.returncode != 0 and reds:
-                print(f"caught   ({reds} red) {title}")
-            else:
-                print(f"SURVIVED {title}")
-                survivors += 1
-        finally:
-            shutil.rmtree(d, ignore_errors=True)
-    print(f"\n{len(MUTATIONS) - survivors}/{len(MUTATIONS)} mutations caught")
-    return 1 if survivors else 0
+def run_mutation(src: str, title: str, old: str, new: str) -> tuple[bool, str]:
+    if old not in src:
+        return False, f"STALE    {title}: anchor not found"
+    d = Path(tempfile.mkdtemp(prefix="gate-rules-mut-"))
+    try:
+        (d / "gate-rules.py").write_text(src.replace(old, new, 1))
+        p = subprocess.run([sys.executable, __file__, "--first", "--tool", str(d / "gate-rules.py")], capture_output=True,
+                           text=True, timeout=600)
+        red = next((x[len("  FAIL "):] for x in p.stdout.splitlines() if x.startswith("  FAIL ")), "")
+        if p.returncode != 0 and red:
+            return True, f"caught   {title} (by: {red[:90]})"
+        return False, f"SURVIVED {title}" + (f" (the suite died: {p.stderr.strip()[-200:]})" if p.returncode else "")
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def run_mutations(part: str = "1/1") -> int:
+    """Each planted defect must fail a case. Four run at once, each in its own folder; --part K/N runs every Nth."""
+    k, n = (int(x) for x in part.split("/"))
+    src, todo = TOOL.read_text(), MUTATIONS[k - 1::n]
+    caught = 0
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for ok, line in pool.map(lambda m: run_mutation(src, *m), todo):
+            print(line, flush=True)
+            caught += ok
+    print(f"\n{caught}/{len(todo)} mutations caught")
+    return 0 if caught == len(todo) else 1
 
 
 def main(argv: list[str]) -> int:
     if "--mutate" in argv:
-        return run_mutations()
+        return run_mutations(argv[argv.index("--part") + 1] if "--part" in argv else "1/1")
     tool = Path(argv[argv.index("--tool") + 1]) if "--tool" in argv else TOOL
-    run_suite(tool)
+    global FIRST
+    FIRST = "--first" in argv
+    try:
+        run_suite(tool)
+    except FirstFail:
+        pass
     print(f"\n{PASSES} passed, {len(FAILS)} failed")
     return 1 if FAILS else 0
 

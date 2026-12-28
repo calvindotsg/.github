@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The merge-on-green rules that no file path can express: which changes need Calvin's review.
 
-    gate-rules.py [--base REV] [--memory GLOB]... [--approver LOGIN]
+    gate-rules.py [--base REV] [--memory GLOB]... [--block-unignore]
 
 Each repository's ./gate runs a vendored, sha256-pinned copy of this file (plan 3.4, Calvin's D5 and D6;
 the orchestrator's 20 Oct ruling: one rules script, in calvindotsg/.github). It reads the change from
@@ -17,50 +17,58 @@ THE RULES. No GitHub review is read: Calvin, 12 Dec 2026 (records c461edcd 09:23
 09:25:48 SGT): a PR is never held for his approval click; what needs his eyes is decided at the plan stage.
   Advisory: printed in `flags=`, never block.
     deleted   the change deletes a tracked file
-    lines     over 1,000 changed lines, memory files excluded
     memory    over 20 memory files changed (a sweep)
-    binaries  (informational) a binary file in the change is listed with its size at HEAD, or "deleted". Git counts
-              a binary as 0 lines, so the lines rule cannot see it; there is no limit. Never contents.
-    codeowners  a changed path (deleted and renamed ones included) is owned by @<approver> in the repo's CODEOWNERS
+    binaries  (informational) a binary file in the change is listed with its size at HEAD, or "deleted". There is no
+              limit. Never contents.
     gitignore a .gitignore change un-ignores: it adds a `!` line that names a secret-bearing path (credentials,
-              tokens, keys, sessions, state) or opens a whole tree (`/**`, `/*`), or it removes an ignore line.
+              tokens, keys, sessions, state) or opens a whole tree (`/**`, `/*`), or it removes an ignore line. A `!`
+              line that names one file this same change adds is fine (`!bin/history-check`: a word in a file's own
+              name is no secret), unless the file is named as a credential store or sits in a folder of secrets.
     workflows-edit  any change under .github/workflows/ that is not a `workflows` hit below (additions included)
-  Hard, liftable: each item prints as `hard: <rule>: <item>`, the reasons form `needs-calvin=`, exit 1. A hard
-  line is lifted by a `Lift:` row in a plan, checked by the orchestrator's merge-green; no GitHub review is read.
-    settings  a settings.json that has Claude Code's `permissions` or `hooks` at the base loses a deny rule, or a
-              hook command (or the statusLine command) at the base is gone or changed at HEAD. Adding is fine.
+  For his eyes, never blocking: each item prints as `hard: <rule>: <item>` and in `needs-calvin=`, exit 0, so the gate
+  stays green. merge-green reads the reason and puts a "for your eyes" line in his next brief (his 2024cafa: a workflow
+  or gate change "doesn't need my pr approval as well"). An exit 1 here would be a red no one can clear: no review is
+  read, and a required GitHub check has no other way to turn green.
     gatefile  the change removes or changes a line of the repo's ./gate. A line only added is fine.
     rulesfile the change touches gate-rules.py or its pin, gate-rules.sha256.
-    workflows a workflow line that mentions the gate (the word `gate`, as in ./gate or the gate job) is removed
-              or changed, or a workflow file that held one is deleted. In such a file, a line added that decides
-              whether or when a job runs is hard too: a condition key (if, needs, on, paths, branches, types and
-              the like), or any line under an if, needs or trigger filter list (paths-ignore: - 'scripts/**').
-              Other added lines, such as a new step, are fine.
+    workflows a workflow file that holds the gate (the word `gate`, as in ./gate or the gate job) at the base has
+              a line changed that is not a comment or whitespace (indentation counts), or is deleted. The whole file
+              fails closed: a condition, a filter, a default shell, an env, a step anywhere in it. Edits to other
+              workflow files, and comment or whitespace edits in this one, are fine (`workflows-edit`).
+  Hard: each item prints the same way, exit 1. It is his: merge-green merges it only on his own words.
+    settings  a settings.json that has Claude Code's `permissions` or `hooks` at the base loses a deny rule, or a
+              hook command (or the statusLine command) at the base is gone or changed at HEAD. Adding is fine.
   Fail, never liftable: each item prints as `blocked: <rule>: <item>`, exit 3. The builder fixes it.
     scan      an added line carries a secret's shape, or an email, phone number or chat id that the base
               tree does not already hold. The hit is named by file, line and kind; its value is never printed.
     guards    a script that a hook or the statusLine runs (read from settings.json at the base and HEAD) changes
               and its test does not: a test file in its directory named for it, else any test file there.
+    unignore  only with --block-unignore, which a repository whose .gitignore is a whitelist passes from its ./gate: the
+              `!` lines of `gitignore` above fail here and are not a flag. A dropped ignore line stays a flag. His
+              answer of 14 Dec 2026 (record fe6e1055, "1a, 2a") lets through only a `!` line for a file the change adds.
+  Gone since 21 Dec 2026 (Calvin, 08:43:43 SGT, record 1da59bed: "remove gate's 1,000-line limit and specific codeowners
+  from merge on green convention. no need for hard line limit, use other rules instead."): `lines` (over 1,000 changed
+  lines outside memory) and `codeowners` (a changed path he owns in CODEOWNERS). Neither prints a line.
 
 THE TRUSTED JUDGE (GATE_TRUSTED_JUDGE=1)
     FAILS CLOSED today (TWO_KEY_ENFORCED = False): nothing in the merge path reads the tag, so with the variable set the
-    judge rules stay hard and a refusal line says so (Codex, claude-code-user-config#832). The text below is what the tag will mean once a caller enforces it.
+    judge rules print as they do without it and a refusal line says so (Codex, claude-code-user-config#832). The text below is what the tag will mean once a caller enforces it.
     Calvin, 26 Nov 2026 10:11:28 SGT (record 919abb82, "Two keys for four hits"): a change to the judge lands on
-    two keys, with no review by him. When the caller sets GATE_TRUSTED_JUDGE=1, the gatefile, rulesfile, workflows
-    and codeowners rules no longer need Calvin: their hits print as a tag, `judge=<reasons>`, at the end of the
-    last line, and merge-green holds such a PR to its two-key path. Every other rule is unchanged, so a lost deny
-    rule or hook, an un-ignored secret or an untested guard still needs him.
+    two keys, with no review by him. When the caller sets GATE_TRUSTED_JUDGE=1, the gatefile, rulesfile and
+    workflows hits print as a tag, `judge=<reasons>`, at the end of the last line, and not in `needs-calvin=`;
+    merge-green holds such a PR to its two-key path. Every other rule is unchanged.
     The tag is honoured only when the judge that runs is the base's own: this rules file, the gate-rules.sha256
-    beside it, the root ./gate and each CODEOWNERS file must be byte for byte the base's copies in the working
+    beside it and the root ./gate must be byte for byte the base's copies in the working
     tree (the caller puts them there, as the shared workflow's trusted-judge input does). If any differs, the
-    request is refused with the path named and the rules need Calvin as before, so a PR that edits its own gate
+    request is refused with the path named and the rules print as before, so a PR that edits its own gate
     to set the variable gains nothing. So is a module or folder in the rules file's folder that the base lacks or
     holds otherwise (Python would import it; a shell script there is not the judge), a rules file outside the repository, and a failed comparison. Only the
     value 1 asks.
 
 EXIT CODES
-    0 no hard or blocked rule fired (advisory flags do not count; judge tags included); 1 a hard rule fired;
-    3 a scan or guards rule fired (it wins over 1); 2 cannot decide (bad base), which fails closed.
+    0 no hard or blocked rule fired (advisory flags, for-his-eyes reasons and judge tags do not count); 1 a hard rule
+    fired;
+    3 a scan, guards or unignore rule fired (it wins over 1); 2 cannot decide (bad base), which fails closed.
 
 THE BASE, when --base is not given
     In Actions under a pull_request or pull_request_review event, HEAD must be GitHub's merge of the event's
@@ -84,44 +92,31 @@ import os  # noqa: E402
 import re  # noqa: E402
 import subprocess  # noqa: E402
 
-MAX_LINES = 1000
 MAX_MEMORY = 20
 DEFAULT_MEMORY = ["projects/*/memory/*", "memory/*"]
 # Each fired rule's items, (rule, item), for the `hard:` and `blocked:` lines; rules() fills it.
 ITEMS: list = []
-HARD_RULES = ("settings", "gatefile", "rulesfile", "workflows")   # liftable by a plan's Lift: row
-FAIL_RULES = ("scan", "guards")                                   # never liftable: the builder fixes them
+HARD_RULES = ("settings", "gatefile", "rulesfile", "workflows")   # each item prints as `hard:`, in needs-calvin=
+EYES_RULES = ("gatefile", "rulesfile", "workflows")               # ...and these never block: exit 0, for his brief
+FAIL_RULES = ("scan", "guards", "unignore")                       # never liftable: the builder fixes them
 GATE_WORD = re.compile(r"\bgate\b", re.I)
-# A line that decides whether or when a job or step runs: added to a file that holds the gate, it is hard.
-COND_LINE = re.compile(r"^\s*(?:-\s+)?(?:if|continue-on-error|needs|timeout-minutes|branches|branches-ignore|paths|paths-ignore|types|on)\s*:")
-# A key whose block lists when a job or workflow runs: a line added anywhere under it changes that (Codex review of
-# claude-code-user-config#832, round 2: `- 'scripts/**'` added under an existing paths-ignore).
-COND_BLOCK = re.compile(r"^\s*(?:-\s+)?(?:if|needs|branches|branches-ignore|paths|paths-ignore|tags|tags-ignore|types)\s*:")
-HUNK_NEW = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 
 
-def under_cond(lines, i):
-    """Does line i (0-based) of a workflow sit inside a COND_BLOCK key's block? Walks up to each line indented less,
-    as YAML nests; a blank or comment line is skipped."""
-    if not 0 <= i < len(lines):
-        return False
-    text = lines[i]
-    indent = len(text) - len(text.lstrip())
-    for j in range(i - 1, -1, -1):
-        up = lines[j]
-        if not up.strip() or up.lstrip().startswith("#"):
+def code_changes(minus, plus):
+    """The (sign, line) pairs of one diff hunk that change more than comments or whitespace. A line that is blank or
+    only a comment is dropped on both sides; the rest pair up in order, and a pair equal but for trailing whitespace
+    cancels. Indentation is not whitespace here: in YAML it moves a line to another key."""
+    code = lambda lines: [x for x in lines if x.strip() and not x.lstrip().startswith("#")]
+    minus, plus = code(minus), code(plus)
+    out = []
+    for i in range(max(len(minus), len(plus))):
+        a = minus[i] if i < len(minus) else None
+        b = plus[i] if i < len(plus) else None
+        if a is not None and b is not None and a.rstrip() == b.rstrip():
             continue
-        k = len(up) - len(up.lstrip())
-        # A parent is indented less, or (YAML allows it) a key at the same indent whose list this item is in.
-        same_level_list = (k == indent and text.lstrip().startswith("-") and not up.lstrip().startswith("-")
-                           and up.rstrip().endswith(":"))
-        if k < indent or same_level_list:
-            if COND_BLOCK.match(up):
-                return True
-            if k == 0:
-                return False
-            text, indent = up, k
-    return False
+        out += [("-", a)] if a is not None else []
+        out += [("+", b)] if b is not None else []
+    return out
 
 
 SECRETS = [
@@ -188,7 +183,7 @@ def in_base(base: str, rx: re.Pattern, needle: str) -> bool:
     return p.returncode == 0 and any(m.group(0) == needle for line in p.stdout.split("\n") for m in rx.finditer(line))
 
 
-def rules(base: str, memory: list[str], approver: str = "calvindotsg") -> list[tuple[str, str]]:
+def rules(base: str, memory: list[str], block_unignore: bool = False) -> list[tuple[str, str]]:
     """[(rule, reason)] for every rule that fires."""
     hits = []
     deleted = [p for p in git("diff", "--name-only", "-z", "--no-renames", "--diff-filter=D", base, "HEAD").split("\0") if p]
@@ -196,7 +191,7 @@ def rules(base: str, memory: list[str], approver: str = "calvindotsg") -> list[t
     if deleted:
         hits.append(("deleted", f"deletes {len(deleted)} tracked file(s)"))
 
-    lines = mem = 0
+    mem = 0
     binaries = []
     for row in git("diff", "--numstat", "-z", "--no-renames", base, "HEAD").split("\0"):
         if not row:
@@ -210,12 +205,7 @@ def rules(base: str, memory: list[str], approver: str = "calvindotsg") -> list[t
             binaries.append(f"rule binaries: {path} {size}")
         if is_memory(path, memory):
             mem += 1
-            continue
-        lines += (int(add) if add.isdigit() else 0) + (int(rm) if rm.isdigit() else 0)
     print("\n".join(binaries + [f"rule binaries: {len(binaries)} binary file(s), listed with no limit"]))
-    print(f"rule lines: {lines} changed outside memory (limit {MAX_LINES})")
-    if lines > MAX_LINES:
-        hits.append(("lines", f"{lines} changed lines"))
     print(f"rule memory: {mem} memory file(s) changed (limit {MAX_MEMORY})")
     if mem > MAX_MEMORY:
         hits.append(("memory", f"{mem} memory files"))
@@ -255,14 +245,8 @@ def rules(base: str, memory: list[str], approver: str = "calvindotsg") -> list[t
         hits.append(("scan", f"scan hit ({len(found)})"))
         ITEMS.extend(("scan", f) for f in found)
 
-    owned, where = codeowned(base, approver)
-    print(f"rule codeowners: {len(owned)} changed path(s) owned by @{approver} in {where}"
-          + "".join(f"\n  {p}" for p in owned[:20]))
-    if owned:
-        hits.append(("codeowners", f"codeowners: {len(owned)} path(s) ({', '.join(owned[:3])})"))
-
     changed = [p for p in git("diff", "--name-only", "-z", "--no-renames", base, "HEAD").split("\0") if p]
-    for name, found_here, reason in config_safety(base, changed):
+    for name, found_here, reason in config_safety(base, changed, block_unignore):
         print(f"rule {name}: {len(found_here)} hit(s)" + "".join(f"\n  {f}" for f in found_here[:20]))
         if found_here:
             hits.append((name, f"{reason} ({', '.join(found_here[:3])})"))
@@ -275,6 +259,12 @@ def rules(base: str, memory: list[str], approver: str = "calvindotsg") -> list[t
 # also tripping `rulesfile`.
 SECRET_WORDS = re.compile(r"credential|secret|token|passw|auth|cookie|\.env\b|\.pem\b|\.key\b|\.p12\b|id_rsa|id_ed25519"
                           r"|keychain|1password|settings\.local|session|history|(^|/)state(/|$)|\.jsonl\b", re.I)
+# A file that holds secrets by its own name, and a folder that does: a `!` line for one is flagged even when the same
+# change adds the file. Any other file the change adds passes, whatever words its name holds (Calvin, 28 Dec 2026, on
+# terminal-config#306: `!bin/history-check` had read as a secret path).
+SECRET_FILE = re.compile(r"^\.env|\.(env|pem|key|p12|jsonl)$|^id_(rsa|ed25519)|settings\.local|(^|[._-])history$"
+                         r"|^\.?(credentials?|secrets?|tokens?|auth|cookies?|sessions?|passwords?)(\.\w+)?$", re.I)
+SECRET_FOLDER = re.compile(r"(^|/)\.?(credentials?|secrets?|tokens?|auth|cookies?|sessions?|history|state|keychains?)/", re.I)
 SCRIPT_REF = re.compile(r"(?:\$HOME|\$\{HOME\}|~)/\.claude/([^\s'\"]+)")
 
 
@@ -311,12 +301,23 @@ def guard_paths(commands) -> set:
     return {m.group(1) for c in commands for m in SCRIPT_REF.finditer(c or "")}
 
 
+def own_new_file(ignore_file: str, rule: str, added: set) -> bool:
+    """Does this `!` line name exactly one file that the change itself adds, and no store of secrets? A pattern that can
+    match anything else (a wildcard, a folder, a bare name that matches at any depth) does not count."""
+    pat = rule[1:]
+    if "/" not in pat or pat.endswith("/") or re.search(r"[*?\[\\]", pat):
+        return False
+    folder = ignore_file.rpartition("/")[0]
+    path = (folder + "/" if folder else "") + pat.lstrip("/")
+    return path in added and not SECRET_FOLDER.search(path) and not SECRET_FILE.search(path.rsplit("/", 1)[-1])
+
+
 def norm(name: str) -> str:
     return name.lower().replace("-", "_")
 
 
-def config_safety(base: str, changed: list) -> list:
-    """[(rule, hits, reason)] for the six config-safety rules, in order, fired or not."""
+def config_safety(base: str, changed: list, block_unignore: bool = False) -> list:
+    """[(rule, hits, reason)] for the config-safety rules, in order, fired or not."""
     out = []
 
     settings, guards = [], set()
@@ -339,7 +340,8 @@ def config_safety(base: str, changed: list) -> list:
             settings.append(f"{path} statusLine command changed")
     out.append(("settings", settings, "settings.json weakened"))
 
-    ignores = []
+    ignores, opened = [], []
+    added = {p for p in git("diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", base, "HEAD").split("\0") if p}
     for path in [p for p in changed if p.rsplit("/", 1)[-1] == ".gitignore"]:
         # --text --no-textconv: a PR's own .gitattributes (`.gitignore -diff`) must not turn the diff into "Binary
         # files differ" and hide every line from this rule. The same holds for the gate below.
@@ -351,11 +353,15 @@ def config_safety(base: str, changed: list) -> list:
             rule = line[1:].strip()
             if not rule or rule.startswith("#"):
                 continue
+            if line[0] == "+" and rule.startswith("!") and own_new_file(path, rule, added):
+                continue
             if line[0] == "+" and rule.startswith("!") and (SECRET_WORDS.search(rule) or rule.endswith(("/**", "/*"))):
-                ignores.append(f"{path} un-ignores {rule}")
+                (opened if block_unignore else ignores).append(f"{path} un-ignores {rule}")
             elif line[0] == "-" and not rule.startswith("!"):
                 ignores.append(f"{path} drops the ignore {rule}")
     out.append(("gitignore", ignores, ".gitignore un-ignores"))
+    if block_unignore:
+        out.append(("unignore", opened, ".gitignore opens a secret path or a whole tree"))
 
     untested = []
     head_files = [p for p in git("ls-files", "-z").split("\0") if p]
@@ -379,27 +385,26 @@ def config_safety(base: str, changed: list) -> list:
     rules_files = [p for p in changed if p.rsplit("/", 1)[-1] in ("gate-rules.py", "gate-rules.sha256")]
     out.append(("rulesfile", rules_files, "gate rules or pin changed"))
 
-    # A workflow line that mentions the gate (./gate, the gate job or its check name), removed or changed, or a file
-    # that held one deleted, is hard. A line only added, and any edit that touches no such line, is advisory.
+    # A workflow file that holds the gate (./gate, the gate job or its check name) at the base fails closed: any line
+    # changed in it that is not a comment or whitespace is hard, and so is the file deleted. Codex reviewed #832 five
+    # rounds, each finding one more YAML shape that stops ./gate with its line untouched (if: false, a tags filter, a
+    # quoted key, `exit 0` in its run block, defaults.run.shell, a bare `-` step); the orchestrator's root fix, 21 Dec
+    # 2026, matches no shape. Edits to any other workflow file, and comment or whitespace edits here, stay advisory.
     lost, other = [], []
     for path in [p for p in changed if p.startswith(".github/workflows/")]:
-        hunk, here, at = False, [], 0
-        held = bool(GATE_WORD.search(show(base, path) or ""))   # the base file holds the gate job or step
-        head_lines = (show("HEAD", path) or "").split("\n") if held else []
-        for line in git("--literal-pathspecs", "diff", "-U0", "--text", "--no-textconv", "--no-color", "--no-ext-diff",
-                        "--no-renames", base, "HEAD", "--", path).split("\n"):
-            if line.startswith("@@"):
-                hunk = True
-                m = HUNK_NEW.match(line)
-                at = int(m.group(1)) if m else 0   # the HEAD line number of the hunk's first added line
-            elif hunk and line.startswith("-") and (held or GATE_WORD.search(line)):
-                here.append(f"{path}: {line[1:].strip()[:80]}")
-            elif hunk and line.startswith("+"):
-                # Codex review of #832: `if: always()` -> `if: false` leaves ./gate untouched but stops it running.
-                # Round 2: so does an entry added under a filter list the base already had (paths-ignore, needs).
-                if held and (COND_LINE.match(line[1:]) or under_cond(head_lines, at - 1)):
-                    here.append(f"{path}: + {line[1:].strip()[:80]}")
-                at += 1
+        here = []
+        if GATE_WORD.search(show(base, path) or ""):
+            hunk, minus, plus = False, [], []
+            for line in git("--literal-pathspecs", "diff", "-U0", "--text", "--no-textconv", "--no-color",
+                            "--no-ext-diff", "--no-renames", base, "HEAD", "--", path).split("\n") + ["@@"]:
+                if line.startswith("@@"):
+                    here += [f"{path}: {'+ ' if sign == '+' else ''}{text.strip()[:80]}"
+                             for sign, text in code_changes(minus, plus)]
+                    hunk, minus, plus = True, [], []
+                elif hunk and line.startswith("-"):
+                    minus.append(line[1:])
+                elif hunk and line.startswith("+"):
+                    plus.append(line[1:])
         lost += here
         if not here:
             other.append(path)
@@ -408,14 +413,13 @@ def config_safety(base: str, changed: list) -> list:
     return out
 
 
-CODEOWNERS_FILES = (".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS")   # GitHub's order: the first one found
 # A file Python could import as a module: this interpreter's suffixes, and every platform's, since the judge's run
 # and the file's maker need not share one.
 MODULE_SUFFIXES = tuple({*importlib.machinery.all_suffixes(), ".py", ".pyw", ".pyc", ".so", ".pyd"})
-JUDGE_RULES = ("gatefile", "rulesfile", "workflows", "codeowners")   # tags, not Calvin, under a trusted judge
+JUDGE_RULES = ("gatefile", "rulesfile", "workflows")   # tags, not needs-calvin, under a trusted judge
 # Codex review of claude-code-user-config#832 (P1): GATE_TRUSTED_JUDGE turns the judge hits into a `judge=` tag, but
 # ./gate drops the tag and merge-green never reads it, so no caller enforces the two keys. Until one does, the switch
-# fails closed: the judge rules stay hard. Flip this only in the PR that makes the merge path read the tag.
+# fails closed: the judge rules print as without it. Flip this only in the PR that makes the merge path read the tag.
 TWO_KEY_ENFORCED = False
 
 
@@ -439,7 +443,7 @@ def trusted_judge(base: str):
         return False, f"this rules file is outside the repository ({me})"
     folder = os.path.dirname(rel)
     # This file and its pin are named, so a deleted one counts too.
-    paths = [rel, os.path.join(folder, "gate-rules.sha256"), "gate", *CODEOWNERS_FILES]
+    paths = [rel, os.path.join(folder, "gate-rules.sha256"), "gate"]
     # Python puts this file's folder first on the import path, so a file the PR added beside it (an fnmatch.py, a
     # json/ package) would run inside the judge: what Python could import from there, untracked files included, must
     # be the base's too. That is a module file (source, bytecode or extension) or a folder, each with a name an import
@@ -471,90 +475,28 @@ def plain(text: str) -> str:
     return re.sub(r"[\x00-\x1f\x7f]| (?=[\w-]+=)", lambda m: f"\\x{ord(m.group(0)):02x}", text)
 
 
-def owner_pattern(pat: str) -> re.Pattern:
-    """A CODEOWNERS pattern (gitignore rules) as a regex on a repo path. A leading or inner slash anchors it at the
-    root, else it matches at any depth; a trailing slash matches only under a directory; a pattern whose last segment
-    has no wildcard also matches everything under a directory it names; `*` and `?` stay inside one path segment
-    (so `docs/*` is not `docs/a/b.md`, as GitHub documents), `**` crosses them."""
-    anchored = "/" in pat.rstrip("/")
-    is_dir = pat.endswith("/")
-    core, out, i = pat.strip("/"), "", 0
-    while i < len(core):
-        if core.startswith("**/", i):
-            out, i = out + "(?:.*/)?", i + 3
-        elif core.startswith("/**", i) and i + 3 == len(core):
-            out, i = out + "(?:/.*)?", i + 3
-        elif core.startswith("**", i):
-            out, i = out + ".*", i + 2
-        elif core[i] == "*":
-            out, i = out + "[^/]*", i + 1
-        elif core[i] == "?":
-            out, i = out + "[^/]", i + 1
-        else:
-            out, i = out + re.escape(core[i]), i + 1
-    tail = "/.*$" if is_dir else "$" if re.search(r"[*?]", core.rsplit("/", 1)[-1]) else "(?:/.*)?$"
-    return re.compile(("^" if anchored else "^(?:.*/)?") + out + tail)
-
-
-def owner_rules(rev: str) -> tuple[str, list[tuple[re.Pattern, list[str]]]]:
-    """(file name, [(pattern, owners)]) from the first CODEOWNERS file in `rev`'s tree; ("", []) if it has none."""
-    for name in CODEOWNERS_FILES:
-        try:
-            text = git("show", f"{rev}:{name}")
-        except RuntimeError:
-            continue
-        rows = []
-        for line in text.split("\n"):
-            words = line.split("#", 1)[0].split()
-            if words:
-                rows.append((owner_pattern(words[0]), [w.lower() for w in words[1:]]))
-        return name, rows
-    return "", []
-
-
-def codeowned(base: str, approver: str) -> tuple[list[str], str]:
-    """Changed paths (added, changed, deleted, both sides of a rename) that the approver owns by CODEOWNERS, in the
-    base's file or the head's: a PR cannot drop its own path from the list, and the PR adding the file is held by
-    it. The last matching line decides a path, and a line with no owners leaves it unowned, as on GitHub."""
-    me = "@" + approver.lower()
-    files = [owner_rules(rev) for rev in (base, "HEAD")]
-    where = " and ".join(sorted({f"{name} at {rev}" for (name, _), rev in zip(files, ("base", "HEAD")) if name})) \
-        or "no CODEOWNERS file"
-    owned = []
-    for path in git("diff", "--name-only", "-z", "--no-renames", base, "HEAD").split("\0"):
-        if not path:
-            continue
-        for _, rows in files:
-            last_owners = None
-            for rx, owners in rows:
-                if rx.match(path):
-                    last_owners = owners
-            if last_owners and me in last_owners:
-                owned.append(path)
-                break
-    return owned, where
-
-
 def main(argv: list[str]) -> int:
     sys.stdout.reconfigure(errors="backslashreplace")   # such a path prints escaped, never as a crash (F7)
     sys.stderr.reconfigure(errors="backslashreplace")
-    base, memory, approver = None, [], "calvindotsg"
+    base, memory, block_unignore = None, [], False
     i = 0
     while i < len(argv):
-        if argv[i] in ("--base", "--memory", "--approver") and i + 1 < len(argv):
+        if argv[i] == "--block-unignore":
+            block_unignore = True
+            i += 1
+            continue
+        if argv[i] in ("--base", "--memory") and i + 1 < len(argv):
             if argv[i] == "--base":
                 base = argv[i + 1]
-            elif argv[i] == "--memory":
-                memory.append(argv[i + 1])
             else:
-                approver = argv[i + 1]
+                memory.append(argv[i + 1])
             i += 2
         else:
             print(f"gate-rules: unknown argument {argv[i]}\n" + __doc__.split("\n\n")[1], file=sys.stderr)
             return 2
     try:
         base = base or default_base()
-        hits = rules(base, memory or DEFAULT_MEMORY, approver)
+        hits = rules(base, memory or DEFAULT_MEMORY, block_unignore)
     except (RuntimeError, ValueError) as e:
         print(f"needs-calvin=undecided review=not-asked\ngate-rules: {e}", file=sys.stderr)
         return 2
@@ -565,13 +507,12 @@ def main(argv: list[str]) -> int:
     if trusted and not TWO_KEY_ENFORCED:
         trusted, refused = False, "nothing in the merge path enforces the two keys yet"
     if refused:
-        print(f"gate-rules: trusted judge refused: {refused}; the judge rules need Calvin")
+        print(f"gate-rules: trusted judge refused: {refused}; no judge= tag")
     judged = [h for h in hits if trusted and h[0] in JUDGE_RULES]
     hits = [h for h in hits if h not in judged]
     tag = f" judge={plain('; '.join(r for _, r in judged)) or 'none'}" if trusted else ""
     if trusted:
-        print("gate-rules: trusted judge: the base's judge runs; gatefile, rulesfile, workflows and codeowners "
-              "print as tags")
+        print("gate-rules: trusted judge: the base's judge runs; gatefile, rulesfile and workflows print as tags")
     left = {h[0] for h in hits}
     hard = [h for h in hits if h[0] in HARD_RULES]
     fail = [h for h in hits if h[0] in FAIL_RULES]
@@ -583,10 +524,10 @@ def main(argv: list[str]) -> int:
         elif rule in left and rule in FAIL_RULES:
             print(plain(f"blocked: {rule}: {item}"))
     if fail:
-        print(plain("gate-rules: blocked: " + "; ".join(r for _, r in fail)) + " (fix the change; no Lift: row clears it)")
-    # No GitHub review is read. A hard line is lifted by a Lift: row in a plan, checked by merge-green.
+        print(plain("gate-rules: blocked: " + "; ".join(r for _, r in fail)) + " (fix the change; no approval clears it)")
+    # No GitHub review is read. merge-green reads needs-calvin=: a for-his-eyes reason goes in his brief and blocks nothing.
     print(f"needs-calvin={plain('; '.join(r for _, r in hard)) or 'none'} review=not-asked{tag}")
-    return 3 if fail else 1 if hard else 0
+    return 3 if fail else 1 if any(h[0] not in EYES_RULES for h in hard) else 0
 
 
 if __name__ == "__main__":
