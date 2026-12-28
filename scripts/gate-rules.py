@@ -24,7 +24,8 @@ THE RULES. No GitHub review is read: Calvin, 12 Dec 2026 (records c461edcd 09:23
               tokens, keys, sessions, state) or opens a whole tree (`/**`, `/*`), or it removes an ignore line. A `!`
               line that names one file this same change adds is fine (`!bin/history-check`: a word in a file's own
               name is no secret) when the name has no extension or a safe one (SAFE_NAME), unless the file is named
-              as a credential store or sits in a folder of secrets.
+              as a credential store or sits in a folder of secrets. A .toml or .plist passes only with no secret word in
+              its path.
     workflows-edit  any change under .github/workflows/ that is not a `workflows` hit below (additions included)
   For his eyes, never blocking: each item prints as `hard: <rule>: <item>` and in `needs-calvin=`, exit 0, so the gate
   stays green. merge-green reads the reason and puts a "for your eyes" line in his next brief (his 2024cafa: a workflow
@@ -254,7 +255,7 @@ def rules(base: str, memory: list[str], block_unignore: bool = False) -> list[tu
         print(f"rule {name}: {len(found_here)} hit(s)" + "".join(f"\n  {f}" for f in found_here[:20]))
         if any(" un-ignores " in f for f in found_here):
             print("  A new file that holds no secret: rename it, or use a listed ending. Its `!` line names that one file with a `/`"
-                  f" in it, and the name has no dot or ends in .{CODE.replace('|', ' .')} .toml .plist")
+                  f" in it, and the name has no dot or ends in .{CODE.replace('|', ' .')} (or .toml .plist, with no secret word in the path)")
         if found_here:
             hits.append((name, f"{reason} ({', '.join(found_here[:3])})"))
             ITEMS.extend((name, f) for f in found_here)
@@ -281,14 +282,16 @@ CODE = r"py|sh|bash|zsh|fish|js|mjs|cjs|ts|tsx|swift|go|rs|rb|md|op"
 # one (production.env.local, host.pem.bak-1101, login.keychain-db, .zsh_history.bak: #40, #42), so any other ending is
 # flagged when the line holds a secret word.
 SAFE_NAME = re.compile(r"^[^.]+$|\.(" + CODE + r"|toml|plist)$", re.I)
-# Any further extensions, unless the last one is code: secrets.prod.toml holds secrets, and app.env.d.ts does not.
-MORE = r"(\.(?!(?:.*\.)?(?:" + CODE + r")$).*)?$"
+# A settings file can hold a secret, so no secret word may stand anywhere in its path (secrets-prod.toml, token-prod.plist,
+# passwords/export.toml). Two things are no secret word: the folder 1Password/, and a tool's own -history.
+SETTINGS = re.compile(r"\.(toml|plist)$", re.I)
+NO_SECRET = re.compile(r"(^|/)1password(?=/)|(?<=[a-z0-9])-history(?=\.\w+$)", re.I)
+# For the other safe names, code and names with no dot.
 SECRET_FILE = re.compile(r"^\.env|^id_(rsa|ed25519)|settings\.local|(^|[._])history$"
-                         r"|\.(env|pem|key|p12|jsonl)" + MORE +
-                         r"|^\.?(" + SECRET_STORE + r"(\.\w+$|" + MORE + r")"
-                         r"|[._-](" + SECRET_STORE + MORE +
+                         r"|^\.?(" + SECRET_STORE + r"(\.\w+)?$"
+                         r"|[._-](" + SECRET_STORE + r"$"
                          r"|^[._](" + LOGIN_FILE + r"$", re.I)
-SECRET_FOLDER = re.compile(r"(^|[/._-])(credentials?|secrets?|tokens?|auth|cookies?|sessions?|history|state|keychains?)/", re.I)
+SECRET_FOLDER = re.compile(r"(^|[/._-])((auth|sessions?|history|state|keychains?)|(credentials?|secrets?|tokens?|cookies?|passwords?)([._-][^/]*)?)/", re.I)
 SCRIPT_REF = re.compile(r"(?:\$HOME|\$\{HOME\}|~)/\.claude/([^\s'\"]+)")
 
 
@@ -349,6 +352,8 @@ def own_new_file(ignore_file: str, rule: str, added: set) -> bool:
     folder = ignore_file.rpartition("/")[0]
     path = (folder + "/" if folder else "") + pat.lstrip("/")
     name = path.rsplit("/", 1)[-1]
+    if SETTINGS.search(name) and SECRET_WORDS.search(NO_SECRET.sub("", path)):
+        return False
     return path in added and not SECRET_FOLDER.search(path) and bool(SAFE_NAME.search(name)) and not SECRET_FILE.search(name)
 
 

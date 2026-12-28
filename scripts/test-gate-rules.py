@@ -369,6 +369,7 @@ def run_suite(tool: Path) -> None:
                 ("...a script with a store word and two extensions (#40)", "!/src/auth.config.ts", {"src/auth.config.ts": "x\n"}, ".gitignore"),
                 ("...a tool's settings, .toml", "!/1Password/ssh/agent.toml", {"1Password/ssh/agent.toml": "x\n"}, ".gitignore"),
                 ("...a launchd job, .plist", "!/launchd/sg.calvin.cpu-history.plist", {"launchd/sg.calvin.cpu-history.plist": "x\n"}, ".gitignore"),
+                ("...a script in a folder named for sessions it shows", "!/src/session-viewer/main.py", {"src/session-viewer/main.py": "x\n"}, ".gitignore"),
                 ("...from a nested .gitignore", "!/history-check", {"sub/history-check": "x\n"}, "sub/.gitignore")):
             for args in ((), BLOCK):
                 p = ig(line, files, where, args)
@@ -397,6 +398,11 @@ def run_suite(tool: Path) -> None:
                     "cpu_history.json")),   # the last holds no secret: flagged on purpose, as its ending can hold one
                 *((f"a safe ending on a store's name, {n}", f"!/config/{n}", {f"config/{n}": "x\n"}) for n in (
                     "prod.env.toml", "secrets.prod-us.toml", "client_secret.prod.plist")),
+                *((f"a secret word anywhere in a settings file's path, {n} (portfolio-v2#454)", f"!/config/{n}", {f"config/{n}": "x\n"}) for n in (
+                    "secrets-prod.toml", "credentials_prod.toml", "token-prod.plist", "passwords/export.toml", "prodSecrets.TOML",
+                    "secrets-prod/db.toml", "zsh_history.toml", "1password.toml")),
+                *((f"a folder of secrets, {n}", f"!/config/{n}", {f"config/{n}": "x\n"}) for n in (
+                    "passwords/export", "secrets-prod/db", "tokens.d/main.py")),
                 ("...a shell's history", "!fish/fish_history", {"fish/fish_history": "x\n"}),
                 ("a store by its name, .git-credentials (Codex, #36)", "!/.git-credentials", {".git-credentials": "x\n"}),
                 ("a store by its name, .config/gcloud/application_default_credentials.json (Codex, #36)", "!/.config/gcloud/application_default_credentials.json", {".config/gcloud/application_default_credentials.json": "x\n"}),
@@ -1096,9 +1102,15 @@ MUTATIONS = [
     ("gitignore: a tool ending in -history is a store", "(^|[._])history$", "(^|[._-])history$"),
     ("gitignore: a shell's history of the change's own passes", "(^|[._])history$", "(^|[.])history$"),
     ("gitignore: a prefix hides a store's name", 'r"|[._-](" + SECRET_STORE', 'r"|^(" + SECRET_STORE'),
-    ("gitignore: a second extension hides a store", 'r")$).*)?$"', 'r")$)[^.]*)?$"'),
-    ("gitignore: a further extension hides a dotenv", 'jsonl)" + MORE', 'jsonl)$"'),
-    ("gitignore: a second extension hides a bare store", '(\\.\\w+$|" + MORE + r")"', '(\\.\\w+)?$"'),
+    ("gitignore: a settings file's path is not read for secret words", "    if SETTINGS.search(name) and ", "    if False and "),
+    ("gitignore: a settings file's folders are not read", 'NO_SECRET.sub("", path))', 'NO_SECRET.sub("", name))'),
+    ("gitignore: a .plist is no settings file", 'SETTINGS = re.compile(r"\\.(toml|plist)$"', 'SETTINGS = re.compile(r"\\.(toml)$"'),
+    ("gitignore: the folder 1Password/ is a secret word", 'r"(^|/)1password(?=/)|', 'r"'),
+    ("gitignore: any 1password name is fine", "1password(?=/)|", "1password|"),
+    ("gitignore: a tool's -history is a secret word", '|(?<=[a-z0-9])-history(?=\\.\\w+$)"', '"'),
+    ("gitignore: a shell's _history.toml is fine", "(?<=[a-z0-9])-history", "(?<=[a-z0-9])[_-]history"),
+    ("gitignore: a passwords folder is no folder of secrets", "cookies?|passwords?)([._-]", "cookies?)([._-]"),
+    ("gitignore: a suffix hides a secrets folder", "passwords?)([._-][^/]*)?)/", "passwords?))/"),
     ("gitignore: a script counts as a store", 'CODE = r"py|', 'CODE = r"none|'),
     ("gitignore: a login file of the change's own passes", 'r"|^[._](" + LOGIN_FILE', 'r"|^[._](none" + LOGIN_FILE'),
     ("gitignore: a login file is no secret word", 'r"|[._](" + LOGIN_FILE', 'r"|[._](none" + LOGIN_FILE'),
