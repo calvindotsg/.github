@@ -405,6 +405,7 @@ def run_suite(tool: Path) -> None:
                     "passwords/export", "secrets-prod/db", "tokens.d/main.py")),
                 *((f"a store no other case covers, {n} (#45)", f"!/config/{n}", {f"config/{n}": "x\n"}) for n in (
                     "aws/credentials", "app/secrets.py", "app/access_token", "secrets_prod/db", "shell/bash-history-2026.toml",
+                    "app/client_secret", "app/secret", "shell/bash-history.2026.toml",
                     "app/.env.sh", "ssh/id_rsa", "ssh/id_ed25519", "claude/settings.local.md", "auth/db", "cookies/db", "sessions/db", "state/db", "keychains/db", "history/db")),
                 ("...a shell's history", "!fish/fish_history", {"fish/fish_history": "x\n"}),
                 ("a store by its name, .git-credentials (Codex, #36)", "!/.git-credentials", {".git-credentials": "x\n"}),
@@ -1116,6 +1117,8 @@ MUTATIONS = [
     ("gitignore: a bare store name of the change's own passes", 'r"|^\\.?(" + SECRET_STORE + r"(\\.\\w+)?$"', 'r""'),
     ("gitignore: a `_` hides a store's name", 'r"|[._-](" + SECRET_STORE', 'r"|[.-](" + SECRET_STORE'),
     ('gitignore: a `_` suffix hides a secrets folder', 'passwords?)([._-][^/]*)?)/', 'passwords?)([.-][^/]*)?)/'),
+    ('gitignore: a secret in the singular is no store', 'SECRET_STORE = r"credentials?|secrets?|', 'SECRET_STORE = r"credentials?|secrets|'),
+    ('gitignore: -history counts before a second extension', '-history(?=\\.\\w+$)', '-history(?=\\.\\w+)'),
     ('gitignore: -history counts anywhere in a name', '-history(?=\\.\\w+$)', '-history'),
     ("gitignore: a suffix hides a secrets folder", "passwords?)([._-][^/]*)?)/", "passwords?))/"),
     ("gitignore: a script counts as a store", 'CODE = r"py|', 'CODE = r"none|'),
