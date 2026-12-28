@@ -329,6 +329,8 @@ def run_suite(tool: Path) -> None:
               and "app/.claude/settings.json hook new: PreToolUse 'Bash'" in last(p), p.stdout)
         repo, b = r.repo({"a.txt": "a\n"}, {"app/.claude/settings.json": '{"permissions": {"deny": ["Bash(rm *)"]}}\n'})
         check("GREEN settings: a new settings.json with no hook", clean(r.run(repo, b)))
+        repo, b = r.repo({"a.txt": "a\n"}, {"zed/settings.json": "// a comment\n{}\n"})
+        check("GREEN settings: a new settings.json that is not JSON (Zed's has comments)", clean(r.run(repo, b)))
         repo, b = r.repo({"zed/settings.json": '{"theme": "a"}\n'}, {"zed/settings.json": '{"theme": "b"}\n'})
         check("GREEN settings: a settings.json that is not Claude Code's is not read",
               clean(r.run(repo, b)))
@@ -369,6 +371,7 @@ def run_suite(tool: Path) -> None:
                 ("the file is not in the change", "!bin/history-check", {}),
                 ("the change adds another file", "!bin/history-check", {"bin/history": "x\n"}),
                 ("the file was tracked before", "!bin/secret-old", {"bin/new": "x\n"}),
+                ("...even when the change edits it", "!bin/secret-old", {"bin/secret-old": "edited\n"}),
                 ("a wildcard, though a match is added", "!bin/history-*", {"bin/history-check": "x\n"}),
                 ("...even when an added file is named just like the pattern", "!bin/history-*", {"bin/history-*": "x\n"}),
                 ("a folder, though a file in it is added","!sessions/", {"sessions/a": "x\n"}),
@@ -443,6 +446,10 @@ def run_suite(tool: Path) -> None:
               and "\nhard: settings: " in p.stdout and "\nhard: gatefile: " in p.stdout, p.stdout)
         repo, b = r.repo(home, {"gate": 'check "a" x\n', "k.txt": "token=" + FAKE_SECRET + "\n"})
         check("EYES: ...and beside a secret's shape it is blocked (exit 3)", r.run(repo, b).returncode == 3)
+        repo, b = r.repo(home, {"settings.json": cfg(deny=("Bash(sudo *)",)), "k.txt": "token=" + FAKE_SECRET + "\n"})
+        p = r.run(repo, b)
+        check("a blocked rule wins over a hard one (exit 3), and both are named", p.returncode == 3
+              and "\nhard: settings: " in p.stdout and "\nblocked: scan: " in p.stdout, p.stdout)
 
         repo, b = r.repo(home, {"gate": 'check "a" x\ncheck "b" y2\n'})
         check("RED gatefile: a changed check line", "gate line removed or changed (gate: check \"b\" y)" in allr(r.run(repo, b)))
@@ -1020,7 +1027,8 @@ MUTATIONS = [
     ("settings: a new file's hooks ignored", "            before = (set(), set(), \"\")\n", "            continue\n"),
     ("settings: a hook with no command unread", "h.get(\"command\") or json.dumps(h, sort_keys=True)", "h.get(\"command\", \"\")"),
     ("settings: statusLine ignored", "        if before[2] and before[2] != after[2]:", "        if False:"),
-    ("settings: unparseable head passes", "        if not isinstance(after, tuple):\n", "        if after is None:\n"),
+    ("settings: unparseable head passes", "\n        if not isinstance(after, tuple):\n", "\n        if after is None:\n"),
+    ("settings: a new file that is not JSON is read", "            if not isinstance(after, tuple):\n", "            if after is None:\n"),
     ("settings: never fires", "            hits.append((name, f\"{reason}", "            0 and hits.append((name, f\"{reason}"),
     ("gitignore: secret words off", "(SECRET_WORDS.search(rule) or rule.endswith", "(False or rule.endswith"),
     ("gitignore: whole tree allowed", "or rule.endswith((\"/**\", \"/*\")))", "or False)"),
