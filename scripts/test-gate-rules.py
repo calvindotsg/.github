@@ -372,6 +372,9 @@ def settings_cases(r: Rig, tool: Path) -> None:
         repo, b = r.repo({**home, "settings.json": bad}, {"settings.json": cfg()})
         p = r.run(repo, b)
         check("...at the base, the repair still gets a verdict", last(p) != "" and "Traceback" not in p.stderr, p.stdout + p.stderr)
+    strings = [json.dumps({**good, "permissions": {"deny": d}}) for d in ("Bash(sudo *)", "Bash(rm *)")]
+    repo, b = r.repo({**home, "settings.json": strings[0]}, {"settings.json": strings[1]})
+    check("RED settings: one wrong type for another", r.run(repo, b).returncode == 1)
     repo, b = r.repo({**home, "settings.json": json.dumps({**good, "hooks": "x"})}, {"notes.md": "n2\n"})
     check("GREEN settings: ...and a change elsewhere is not held for it", clean(r.run(repo, b)))
     repo, b = r.repo({"a.txt": "a\n"}, {"app/settings.json": '{"hooks": "x"}\n'})
@@ -1117,7 +1120,8 @@ MUTATIONS = [
     ("--memory ignored", "                memory.append(argv[i + 1])", "                pass"),
     ("--memory read as the base", '            if argv[i] == "--base":', "            if True:"),
     ("one grep for each occurrence", "@functools.lru_cache(maxsize=None)   # one git grep", "# one git grep"),
-    ("settings: a wrong type not named", "            wrong.add(name)\n", ""),
+    ("settings: a wrong type not named", "            wrong.add((name, ", "            set().add((name, "),
+    ("settings: a changed wrong type passes", "json.dumps(value, sort_keys=True)))", "0))"),
     ("settings: a wrong type crashes", "not isinstance(value, kind):", "False:"),
     ("guards: a nested settings.json counts", ' and "/" not in path:\n                guards', ":\n                guards"),
     ("secret scan off", "                if rx.search(text):\n                    found.append",
@@ -1285,7 +1289,8 @@ MUTATIONS = [
     ("#23: a field inside a reason printed raw", "| (?=[\\w-]+=)\"", "|\\x00\""),
     ("the rules file's folder left on the import path", "    del sys.path[0]\n", "    pass\n"),
     ("TJ: a symlinked judge file hashed through", "if os.path.isfile(here) and not os.path.islink(here) else", "if os.path.isfile(here) else"),
-    ("an isolated run loses its first path entry", "sys.path and not sys.flags.isolated and not", "sys.path and not"),
+    ("an isolated run loses its first path entry", "sys.path and not sys.flags.isolated and not getattr(sys.flags, \"safe_path\", False):",
+     "sys.path:"),   # both: from Python 3.11 on, -I sets safe_path too, so either check alone is enough
     ("gatefile: binary diff", "\"--text\", \"--no-textconv\", \"--no-color\", \"--no-ext-diff\",\n                        base, \"HEAD\", \"--\", \"gate\")",
      "\"--no-color\", \"--no-ext-diff\",\n                        base, \"HEAD\", \"--\", \"gate\")"),
     ("gatefile: textconv honoured", "\"--text\", \"--no-textconv\", \"--no-color\", \"--no-ext-diff\",\n                        base, \"HEAD\", \"--\", \"gate\")",

@@ -336,7 +336,7 @@ def claude_settings(text):
     def part(where: dict, key: str, kind: type, name: str):
         value = where.get(key)
         if value is not None and not isinstance(value, kind):
-            wrong.add(name)
+            wrong.add((name, json.dumps(value, sort_keys=True)))   # the value too: a change of it is a change
             value = None
         return kind() if value is None else value
 
@@ -398,7 +398,7 @@ def config_safety(base: str, changed: list, block_unignore: bool = False) -> lis
         if not isinstance(after, tuple):
             settings.append(f"{path} is no longer Claude Code settings")
             continue
-        settings += [f"{path} {name} has a type Claude Code does not read" for name in sorted(after[3] - before[3])]
+        settings += [f"{path} {name} has a type Claude Code does not read" for name in sorted({n for n, _ in after[3] - before[3]})]
         settings += [f"{path} deny rule lost: {d}" for d in sorted(before[0] - after[0])]
         settings += [f"{path} hook lost or changed: {e} {m!r}" for e, m, _ in sorted(before[1] - after[1])]
         settings += [f"{path} hook new: {e} {m!r}" for e, m, _ in sorted(after[1] - before[1])]
