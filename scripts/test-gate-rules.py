@@ -355,14 +355,14 @@ def settings_cases(r: Rig, tool: Path) -> None:
     # A part of a wrong type (.github#46): a verdict line always, and never a quiet pass.
     good = json.loads(cfg())
     for label, part, want in (
-            ("hooks is a string", {"hooks": "x"}, "settings.json hooks has a type"),
-            ("hooks is a list", {"hooks": [1]}, "settings.json hooks has a type"),
-            ("an event is a string", {"hooks": {**good["hooks"], "PreToolUse": "x"}}, "settings.json hooks has a type"),
-            ("a group's hooks is a number", {"hooks": {**good["hooks"], "PreToolUse": [{"hooks": 5}]}}, "settings.json hooks has a type"),
+            ("hooks is a string", {"hooks": "x"}, "settings.json hooks has or had a type"),
+            ("hooks is a list", {"hooks": [1]}, "settings.json hooks has or had a type"),
+            ("an event is a string", {"hooks": {**good["hooks"], "PreToolUse": "x"}}, "settings.json hooks has or had a type"),
+            ("a group's hooks is a number", {"hooks": {**good["hooks"], "PreToolUse": [{"hooks": 5}]}}, "settings.json hooks has or had a type"),
             ("a matcher is a list", {"hooks": {**good["hooks"], "PreToolUse": [{"matcher": ["Bash"], "hooks": [{"command": ["x"]}]}]}},
              "settings.json hook new: PreToolUse"),
-            ("deny is a string", {"permissions": {"deny": "Bash(rm -rf *)"}}, "settings.json deny has a type"),
-            ("permissions is a list", {"permissions": []}, "settings.json permissions has a type"),
+            ("deny is a string", {"permissions": {"deny": "Bash(rm -rf *)"}}, "settings.json deny has or had a type"),
+            ("permissions is a list", {"permissions": []}, "settings.json permissions has or had a type"),
             ("the statusLine command is a number", {"statusLine": {"command": 5}}, "statusLine command changed")):
         bad = json.dumps({**good, **part})
         repo, b = r.repo(home, {"settings.json": bad})
@@ -371,10 +371,14 @@ def settings_cases(r: Rig, tool: Path) -> None:
               and "Traceback" not in p.stderr, p.stdout + p.stderr)
         repo, b = r.repo({**home, "settings.json": bad}, {"settings.json": cfg()})
         p = r.run(repo, b)
-        check("...at the base, the repair still gets a verdict", last(p) != "" and "Traceback" not in p.stderr, p.stdout + p.stderr)
+        check("...at the base, the repair is his too", p.returncode == 1 and last(p).startswith("needs-calvin=settings.json weakened")
+              and "Traceback" not in p.stderr, p.stdout + p.stderr)
     strings = [json.dumps({**good, "permissions": {"deny": d}}) for d in ("Bash(sudo *)", "Bash(rm *)")]
     repo, b = r.repo({**home, "settings.json": strings[0]}, {"settings.json": strings[1]})
     check("RED settings: one wrong type for another", r.run(repo, b).returncode == 1)
+    nulls = [json.dumps({**good, "hooks": {"PreToolUse": [{"matcher": m, "hooks": [{"command": "x"}]}]}}) for m in (None, "null")]
+    repo, b = r.repo({**home, "settings.json": nulls[0]}, {"settings.json": nulls[1]})
+    check("RED settings: a matcher goes from null (every tool) to the text null (none)", r.run(repo, b).returncode == 1)
     repo, b = r.repo({**home, "settings.json": json.dumps({**good, "hooks": "x"})}, {"notes.md": "n2\n"})
     check("GREEN settings: ...and a change elsewhere is not held for it", clean(r.run(repo, b)))
     repo, b = r.repo({"a.txt": "a\n"}, {"app/settings.json": '{"hooks": "x"}\n'})
@@ -1122,6 +1126,8 @@ MUTATIONS = [
     ("one grep for each occurrence", "@functools.lru_cache(maxsize=None)   # one git grep", "# one git grep"),
     ("settings: a wrong type not named", "            wrong.add((name, ", "            set().add((name, "),
     ("settings: a changed wrong type passes", "json.dumps(value, sort_keys=True)))", "0))"),
+    ("settings: a wrong type taken away passes", "after[3] ^ before[3]", "after[3] - before[3]"),
+    ("settings: null and its text are one", '"\\0" + json.dumps', "json.dumps"),
     ("settings: a wrong type crashes", "not isinstance(value, kind):", "False:"),
     ("guards: a nested settings.json counts", ' and "/" not in path:\n                guards', ":\n                guards"),
     ("secret scan off", "                if rx.search(text):\n                    found.append",

@@ -41,7 +41,8 @@ THE RULES. No GitHub review is read: Calvin, 12 Dec 2026 (records c461edcd 09:23
     settings  a settings.json that has Claude Code's `permissions` or `hooks` at the base loses a deny rule, or a
               hook command (or the statusLine command) at the base is gone or changed at HEAD, or HEAD holds a hook
               that the base does not (a new settings.json with a hook included). Adding a deny rule is fine.
-              It also fires when `permissions`, `deny` or `hooks` gets a type Claude Code does not read (a string for a list).
+              It also fires when a `permissions`, `deny` or `hooks` of a type Claude Code does not read (a string for a
+              list) comes, goes or changes.
   Fail, never liftable: each item prints as `blocked: <rule>: <item>`, exit 3. The builder fixes it.
     scan      an added line carries a secret's shape, or an email, phone number or chat id that the base
               tree does not already hold. The hit is named by file, line and kind; its value is never printed.
@@ -340,7 +341,8 @@ def claude_settings(text):
             value = None
         return kind() if value is None else value
 
-    word = lambda v: v if isinstance(v, str) else json.dumps(v, sort_keys=True)
+    # The NUL keeps a value apart from its own text: matcher null matches every tool, matcher "null" none.
+    word = lambda v: v if isinstance(v, str) else "\0" + json.dumps(v, sort_keys=True)
     deny = {d for d in part(part(data, "permissions", dict, "permissions"), "deny", list, "deny") if isinstance(d, str)}
     hooks = set()
     groups = part(data, "hooks", dict, "hooks")
@@ -398,7 +400,8 @@ def config_safety(base: str, changed: list, block_unignore: bool = False) -> lis
         if not isinstance(after, tuple):
             settings.append(f"{path} is no longer Claude Code settings")
             continue
-        settings += [f"{path} {name} has a type Claude Code does not read" for name in sorted({n for n, _ in after[3] - before[3]})]
+        settings += [f"{path} {name} has or had a type Claude Code does not read"
+                     for name in sorted({n for n, _ in after[3] ^ before[3]})]
         settings += [f"{path} deny rule lost: {d}" for d in sorted(before[0] - after[0])]
         settings += [f"{path} hook lost or changed: {e} {m!r}" for e, m, _ in sorted(before[1] - after[1])]
         settings += [f"{path} hook new: {e} {m!r}" for e, m, _ in sorted(after[1] - before[1])]
