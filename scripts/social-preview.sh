@@ -30,7 +30,8 @@ set -Eeuo pipefail  # -E: the ERR trap must fire inside functions too, not just 
 #   --serve-timeout N    Seconds to wait for GitHub to publish an uploaded card (default 120).
 #   --theme light|dark   Which of calvin.sg's two themes to draw. Default light — see the note
 #                        at the top of card.html for why a static card has to pick one.
-#   --images-dir DIR     Where the PNG lands (default: social-preview/images).
+#   --images-dir DIR     Where the PNG lands (default: social-preview/images, or its dark/ folder
+#                        with --theme dark).
 #   --template FILE      Card template (default: social-preview/card.html).
 #   --keep-surfaces      Leave the cmux browser panes open afterwards, to look at them.
 #
@@ -41,7 +42,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 TEMPLATE="${ROOT_DIR}/social-preview/card.html"
-IMAGES_DIR="${ROOT_DIR}/social-preview/images"
+IMAGES_DIR=""
 OVERRIDES="${ROOT_DIR}/social-preview/repos.json"
 RENDER_ONLY=0
 REMOVE=0
@@ -55,8 +56,10 @@ RENDER_SURFACE=""
 UPLOAD_SURFACE=""
 WORK_DIR=""
 
-# GitHub rejects anything above 1 MB, and its own guidance asks for 1280x640.
-MAX_BYTES=1048576
+# GitHub takes up to 1 MB, and its own guidance asks for 1280x640. The upload carries less: the PNG
+# travels as base64 inside one command-line argument (cmux's eval reads no file and no stdin), and
+# macOS caps all arguments plus the environment at 1 MB. 700 KB is 933 KB of base64.
+MAX_BYTES=700000
 CARD_W=1280
 CARD_H=640
 
@@ -95,12 +98,18 @@ while [ $# -gt 0 ]; do
     --render-only)   RENDER_ONLY=1; shift ;;
     --remove)        REMOVE=1; shift ;;
     --force)         FORCE=1; shift ;;
-    --theme)         THEME="${2:?--theme needs light or dark}"; shift 2 ;;
+    --theme)
+      THEME="${2:?--theme needs light or dark}"
+      # card.html draws light for anything but an exact "dark", so a typo would pass unseen.
+      case "${THEME}" in light|dark) ;; *) die "--theme takes light or dark, got: ${THEME}" ;; esac
+      shift 2 ;;
     --serve-timeout)
       SERVE_TIMEOUT="${2:?--serve-timeout needs seconds}"
       # A `2m` typo would otherwise make every arithmetic comparison false, skip the poll
       # entirely, and report a perfectly healthy upload as the known CDN outage.
       case "${SERVE_TIMEOUT}" in ''|*[!0-9]*) die "--serve-timeout takes whole seconds, got: ${SERVE_TIMEOUT}" ;; esac
+      SERVE_TIMEOUT=$((10#${SERVE_TIMEOUT}))
+      [ "${SERVE_TIMEOUT}" -gt 0 ] || die "--serve-timeout must be at least 1: with 0 no card is ever seen being served, so a healthy one would be reverted."
       shift 2 ;;
     --keep-surfaces) KEEP_SURFACES=1; shift ;;
     --images-dir)    IMAGES_DIR="${2:?--images-dir needs a path}"; shift 2 ;;
@@ -112,6 +121,17 @@ while [ $# -gt 0 ]; do
 done
 
 [ "${#REPOS[@]}" -gt 0 ] || die "Usage: $0 [flags] OWNER/REPO [OWNER/REPO ...]"
+[ "${REMOVE}" -eq 0 ] || [ "${RENDER_ONLY}" -eq 0 ] || die "--remove and --render-only cannot go together."
+# Every name is checked before the first repository is touched: a bad last one must not stop a run
+# that has already uploaded the others.
+for full in "${REPOS[@]}"; do
+  [[ "${full}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "Expected OWNER/REPO, got: ${full}"
+done
+if [ -z "${IMAGES_DIR}" ]; then
+  IMAGES_DIR="${ROOT_DIR}/social-preview/images"
+  # A README hotlinks the light PNG, so a dark render must not land on it.
+  [ "${THEME}" = light ] || IMAGES_DIR="${IMAGES_DIR}/dark"
+fi
 
 # --- Preflight -------------------------------------------------------------------------------
 step "Checking prerequisites"
@@ -119,6 +139,14 @@ for tool in cmux gh python3 curl; do
   command -v "${tool}" >/dev/null 2>&1 || die "${tool} is not on PATH."
 done
 [ -f "${TEMPLATE}" ] || die "Template not found: ${TEMPLATE}"
+if [ -f "${OVERRIDES}" ]; then
+  python3 - "${OVERRIDES}" <<'PY' || die "Fix ${OVERRIDES} first."
+import json, sys
+for repo, entry in json.load(open(sys.argv[1], encoding="utf-8")).items():
+    if not repo.startswith("_") and entry.get("theme", "light") not in ("light", "dark"):
+        sys.exit(f"{repo}: theme takes light or dark, got: {entry['theme']}")
+PY
+fi
 
 # cmux only accepts socket connections from processes it spawned. Run from a cmux terminal.
 [ -n "${CMUX_WORKSPACE_ID:-}" ] || die "\$CMUX_WORKSPACE_ID is unset — run this from a cmux terminal."
@@ -151,7 +179,7 @@ metadata_json() {
         name description stargazerCount isArchived isPrivate
         owner{avatarUrl(size:400)}
         primaryLanguage{name color}
-        languages(first:10,orderBy:{field:SIZE,direction:DESC}){edges{size node{name color}}}
+        languages(first:100,orderBy:{field:SIZE,direction:DESC}){edges{size node{name color}}}
         licenseInfo{spdxId}
         repositoryTopics(first:10){nodes{topic{name}}}
       }}' \
@@ -159,7 +187,7 @@ metadata_json() {
 }
 
 render_card() {
-  local owner="$1" name="$2" out="$3" meta="${WORK_DIR}/meta.json" html="${WORK_DIR}/card.html"
+  local owner="$1" name="$2" meta="${WORK_DIR}/meta.json" html="${WORK_DIR}/card.html"
 
   metadata_json "${owner}" "${name}" > "${meta}"
 
@@ -201,7 +229,7 @@ if avatar_url:
     card["avatar"] = f"data:{ctype};base64," + base64.b64encode(blob).decode()
 
 # The install command is the only field not read from GitHub, because GitHub has nowhere to
-# keep it. Its presence is also the eligibility test — see the note at the top of repos.json.
+# keep it. It is optional — see the note at the top of repos.json.
 extra = {}
 if os.path.exists(overrides):
     with open(overrides, encoding="utf-8") as fh:
@@ -295,7 +323,8 @@ want = (int(os.environ["CARD_W"]), int(os.environ["CARD_H"]))
 if (w, h) != want:
     sys.exit(f"{p}: rendered {w}x{h}, expected {want[0]}x{want[1]}")
 if len(d) > int(os.environ["MAX_BYTES"]):
-    sys.exit(f"{p}: {len(d)} bytes exceeds GitHub's 1 MB limit")
+    sys.exit(f"{p}: {len(d)} bytes is over the {os.environ['MAX_BYTES']} the upload can carry as a"
+             " command-line argument (GitHub's own limit is 1 MB)")
 print(f"{w}x{h}, {len(d)} bytes")
 PY
 }
@@ -429,10 +458,27 @@ remove_card() {
 # uploaded asset instead of GitHub's generated default, and `serving` means the CDN has finished
 # publishing the bytes behind it. The first is this script's doing and is a hard gate. The second
 # is a GitHub-side job on its own clock.
+# The card the public page names: an uploaded card's URL, or nothing for GitHub's generated default.
+# Returns non-zero when that is not known: the page did not load, or it names no image at all. Only
+# a page that loaded and names the default says "no card set" — a network failure looks the same.
+card_url() {
+  local page found
+  page="$(curl -fsSL --max-time 30 "https://github.com/$1" 2>/dev/null)" || return 1
+  found="$(grep -oE 'https://(repository-images\.githubusercontent|opengraph\.githubassets)\.com/[^"]+' <<<"${page}" \
+           | sort -r | head -1 || true)"   # repository-images sorts first
+  case "${found}" in
+    https://repository-images.*) printf '%s' "${found}" ;;
+    "") return 1 ;;
+  esac
+}
+
+# Returns 0 serving, 1 not set, 2 set but not serving, 3 could not check.
 verify_card() {
-  local owner="$1" name="$2" og code waited=0
-  og="$(curl -sS "https://github.com/${owner}/${name}" 2>/dev/null \
-        | grep -oE 'https://repository-images\.githubusercontent\.com/[^"]+' | head -1 || true)"
+  local owner="$1" name="$2" og code waited=0 nap
+  if ! og="$(card_url "${owner}/${name}")"; then
+    say "     could not check: the public page did not load or named no image. The card may be set."
+    return 3
+  fi
   if [ -z "${og}" ]; then
     say "     og:image is still GitHub's generated default — the upload did not take"
     return 1
@@ -448,26 +494,31 @@ verify_card() {
   # repository's preview was uploaded before the outage and keeps serving throughout it, so the
   # probe reports healthy exactly when it matters. The only honest test of "can GitHub publish a
   # new image" is to publish one and look.
-  while [ "${waited}" -lt "${SERVE_TIMEOUT}" ]; do
-    code="$(curl -sS -o /dev/null --max-time 15 -w '%{http_code}' "${og}" 2>/dev/null || echo 000)"
+  while :; do
+    code="$(curl -sS -o /dev/null --max-time 15 -w '%{http_code}' "${og}" 2>/dev/null || true)"   # 000 on failure
     if [ "${code}" = "200" ]; then
       say "     serving after ${waited}s"
       return 0
     fi
-    sleep 10
-    waited=$((waited + 10))
+    nap=$((SERVE_TIMEOUT - waited))
+    [ "${nap}" -gt 0 ] || break
+    [ "${nap}" -le 10 ] || nap=10
+    sleep "${nap}"
+    waited=$((waited + nap))
   done
 
   say "     NOT serving after ${SERVE_TIMEOUT}s (CDN returns ${code})"
   return 2
 }
 
-# --- Main ---# --- Main --------------------------------------------------------------------------------------
+# --- Main --------------------------------------------------------------------------------------
 say "==> Social preview: ${#REPOS[@]} repository(ies)"
 
-step "Opening a browser pane to render in"
-RENDER_SURFACE="$(open_surface "about:blank")"
-[ -n "${RENDER_SURFACE}" ] || die "Could not open a cmux browser surface."
+if [ "${REMOVE}" -eq 0 ]; then
+  step "Opening a browser pane to render in"
+  RENDER_SURFACE="$(open_surface "about:blank")"
+  [ -n "${RENDER_SURFACE}" ] || die "Could not open a cmux browser surface."
+fi
 
 if [ "${RENDER_ONLY}" -eq 0 ]; then
   step "Opening a browser pane to upload from"
@@ -490,13 +541,21 @@ FAILED=0
 for full in "${REPOS[@]}"; do
   owner="${full%%/*}"
   name="${full#*/}"
-  [ "${owner}" != "${full}" ] && [ -n "${name}" ] || die "Expected OWNER/REPO, got: ${full}"
+  png="${IMAGES_DIR}/$(image_name "${name}").png"
+  draft="${WORK_DIR}/card.png"
 
   say ""
   say "--> ${owner}/${name}"
 
   step "Reading repository metadata"
-  state="$(render_card "${owner}" "${name}" "${IMAGES_DIR}/$(image_name "${name}").png")"
+  if [ "${REMOVE}" -eq 1 ]; then
+    # --remove is the way out when a card is broken, so it needs none of what drawing one does. If
+    # even this read fails, go on: the settings page says whether there is a card to delete.
+    state="$(gh api "repos/${full}" --jq '{archived, private} | tojson | gsub(":"; ": ")' 2>/dev/null)" ||
+      { state=""; say "     could not read it — trying the removal anyway"; }
+  else
+    state="$(render_card "${owner}" "${name}")"
+  fi
 
   if printf '%s' "${state}" | grep -q '"archived": true'; then
     say "     archived — settings are read-only, skipping"
@@ -511,8 +570,10 @@ for full in "${REPOS[@]}"; do
   if [ "${REMOVE}" -eq 1 ]; then
     step "Removing the uploaded card"
     say "     $(remove_card "${owner}" "${name}")"
-    og_now="$(curl -sS "https://github.com/${owner}/${name}" | grep -oE 'https://repository-images\.githubusercontent\.com/[^"]+' | head -1 || true)"
-    if [ -z "${og_now}" ]; then
+    if ! og_now="$(card_url "${full}")"; then
+      say "     could not check the public page, so whether the card is gone is not known"
+      FAILED=$((FAILED + 1))
+    elif [ -z "${og_now}" ]; then
       say "     back to GitHub's generated card"
     else
       say "     still set: ${og_now}"
@@ -522,19 +583,22 @@ for full in "${REPOS[@]}"; do
   fi
 
   step "Drawing the card"
-  png="${IMAGES_DIR}/$(image_name "${name}").png"
-  screenshot_card "${WORK_DIR}/card.html" "${png}"
+  # Drawn in the work folder. The committed PNG is the only record of what is live, so it changes
+  # only when this card is.
+  screenshot_card "${WORK_DIR}/card.html" "${draft}"
   # A BARE ASSIGNMENT, and the shape is the whole point. Written as
-  # `say "  $(assert_png "${png}") -> ..."` the check's exit status sits in a command
+  # `say "  $(assert_png "${draft}") -> ..."` the check's exit status sits in a command
   # substitution in argument position, where errexit never looks at it and the ERR trap never
-  # fires: every condition assert_png tests — not a PNG, wrong dimensions, over GitHub's 1 MB
+  # fires: every condition assert_png tests — not a PNG, wrong dimensions, over the size
   # ceiling — printed its complaint and the run uploaded the bad file anyway. An assignment's
   # status IS seen by errexit. `local png_info=...` would re-swallow it, because `local`
   # becomes the reported command.
-  png_info="$(assert_png "${png}")"
-  say "     ${png_info} -> ${png}"
+  png_info="$(assert_png "${draft}")"
+  say "     ${png_info}"
 
   if [ "${RENDER_ONLY}" -eq 1 ]; then
+    mv -f "${draft}" "${png}"
+    say "     -> ${png}"
     continue
   fi
 
@@ -544,10 +608,13 @@ for full in "${REPOS[@]}"; do
   # after it returns, so the finalize PUT that repoints og:image may well have landed. Treating
   # this as a clean no-op made the one branch where the state is genuinely unknown the only
   # branch never checked against the public page, while telling the operator the opposite.
-  if ! upload_card "${owner}" "${name}" "${png}" >/dev/null; then
+  if ! upload_card "${owner}" "${name}" "${draft}" >/dev/null; then
     say "     upload did not report success after 3 attempts — checking what actually landed"
-    if curl -sS "https://github.com/${owner}/${name}" 2>/dev/null \
-       | grep -qE 'https://repository-images\.githubusercontent\.com/'; then
+    if ! og_now="$(card_url "${full}")"; then
+      say "     could not check the public page, so whether a card was set is not known"
+      FAILED=$((FAILED + 1))
+      continue
+    elif [ -n "${og_now}" ]; then
       say "     a card IS set despite the failure — treating this as an unverified upload"
     else
       say "     nothing was set; the repository still has GitHub's generated card"
@@ -575,8 +642,10 @@ for full in "${REPOS[@]}"; do
     # remove_card returns the cmux CLI's status, and its JS hands back a string on every path
     # including its error ones, so its own return value cannot tell a deletion from a no-op.
     remove_card "${owner}" "${name}" >/dev/null 2>&1 || true
-    if curl -sS "https://github.com/${owner}/${name}" 2>/dev/null \
-       | grep -qE 'https://repository-images\.githubusercontent\.com/'; then
+    if ! og_now="$(card_url "${full}")"; then
+      reverted="MAY STILL HAVE THE BROKEN CARD — the public page could not be checked. Look at it, and"
+      reverted="${reverted} re-run with --remove if it does"
+    elif [ -n "${og_now}" ]; then
       reverted="STILL HAS THE BROKEN CARD — the revert did not take. Re-run with --remove, or"
       reverted="${reverted} clear it by hand in Settings"
     else
@@ -589,6 +658,11 @@ for full in "${REPOS[@]}"; do
     printf '   --force uploads without this check and without reverting.\n' >&2
     exit 1
   fi
+  # Serving, or set under --force: this card is the live one, so it becomes the record.
+  case "${verdict}" in
+    0|2) mv -f "${draft}" "${png}"; say "     -> ${png}" ;;
+    *)   say "     ${png} is left as it was" ;;
+  esac
   [ "${verdict}" -eq 0 ] || FAILED=$((FAILED + 1))
   trap 'on_err ${LINENO}' ERR
 done
