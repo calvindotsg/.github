@@ -75,7 +75,11 @@ die() { printf '\n!! %s\n' "$*" >&2; exit 1; }
 # ${LINENO} in an ERR trap reports the LAST line of a multi-line command, so it is a hint rather
 # than a location. Held in a function so the trap string stays a single-quoted literal — and so
 # it can be re-armed by name after the one place that deliberately disarms it.
+#
+# Silent inside `$( )`: bash 3.2 runs the trap there even when the caller handles the failure with
+# `if !` or `||`. A failure nobody handles fails the caller's own assignment, which reports it.
 on_err() {
+  [ "${BASH_SUBSHELL}" -eq 0 ] || return 0
   printf '\n!! ABORTED during: %s (near line %s)\n' "${STEP}" "$1" >&2
   printf '   Repositories processed before this point were configured; later ones were not.\n' >&2
   printf '   Re-running is safe: every step is a full replacement, not an append.\n' >&2
@@ -127,10 +131,11 @@ done
 for full in "${REPOS[@]}"; do
   [[ "${full}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "Expected OWNER/REPO, got: ${full}"
 done
+DARK_DIR="${IMAGES_DIR}"
 if [ -z "${IMAGES_DIR}" ]; then
   IMAGES_DIR="${ROOT_DIR}/social-preview/images"
   # A README hotlinks the light PNG, so a dark render must not land on it.
-  [ "${THEME}" = light ] || IMAGES_DIR="${IMAGES_DIR}/dark"
+  DARK_DIR="${IMAGES_DIR}/dark"
 fi
 
 # --- Preflight -------------------------------------------------------------------------------
@@ -154,7 +159,7 @@ cmux ping >/dev/null 2>&1 || die "cmux is not answering on its socket. If it jus
 
 gh auth status >/dev/null 2>&1 || die "gh is not authenticated. Run: gh auth status"
 
-mkdir -p "${IMAGES_DIR}"
+mkdir -p "${IMAGES_DIR}" "${DARK_DIR}"
 WORK_DIR="$(mktemp -d)"
 
 # --- Browser surfaces --------------------------------------------------------------------------
@@ -259,7 +264,7 @@ payload = ("/*__CARD_DATA__*/ "
            + " /*__END_CARD_DATA__*/")
 open(out, "w", encoding="utf-8").write(pattern.sub(lambda _: payload, html, count=1))
 
-print(json.dumps({"archived": repo["isArchived"], "private": repo["isPrivate"]}))
+print(json.dumps({"archived": repo["isArchived"], "private": repo["isPrivate"], "theme": card["theme"]}))
 PY
 }
 
@@ -495,7 +500,7 @@ verify_card() {
   # probe reports healthy exactly when it matters. The only honest test of "can GitHub publish a
   # new image" is to publish one and look.
   while :; do
-    code="$(curl -sS -o /dev/null --max-time 15 -w '%{http_code}' "${og}" 2>/dev/null || true)"   # 000 on failure
+    code="$(curl -sS -o /dev/null --max-time 15 -w '%{http_code}' "${og}" 2>/dev/null)" || code="000"   # a 200 whose body never came is no 200
     if [ "${code}" = "200" ]; then
       say "     serving after ${waited}s"
       return 0
@@ -541,7 +546,6 @@ FAILED=0
 for full in "${REPOS[@]}"; do
   owner="${full%%/*}"
   name="${full#*/}"
-  png="${IMAGES_DIR}/$(image_name "${name}").png"
   draft="${WORK_DIR}/card.png"
 
   say ""
@@ -550,9 +554,17 @@ for full in "${REPOS[@]}"; do
   step "Reading repository metadata"
   if [ "${REMOVE}" -eq 1 ]; then
     # --remove is the way out when a card is broken, so it needs none of what drawing one does. If
-    # even this read fails, go on: the settings page says whether there is a card to delete.
-    state="$(gh api "repos/${full}" --jq '{archived, private} | tojson | gsub(":"; ": ")' 2>/dev/null)" ||
-      { state=""; say "     could not read it — trying the removal anyway"; }
+    # even this read fails, the public page settles the one thing that matters: a private
+    # repository has none.
+    if ! state="$(gh api "repos/${full}" --jq '{archived, private} | tojson | gsub(":"; ": ")' 2>/dev/null)"; then
+      if ! card_url "${full}" >/dev/null; then
+        say "     could not read it, nor its public page, so it may be private — not touching it"
+        FAILED=$((FAILED + 1))
+        continue
+      fi
+      state=""
+      say "     could not read it, but its page is public — trying the removal"
+    fi
   else
     state="$(render_card "${owner}" "${name}")"
   fi
@@ -583,6 +595,10 @@ for full in "${REPOS[@]}"; do
   fi
 
   step "Drawing the card"
+  # A dark run keeps its cards apart, but a repository that repos.json sets to light is drawn light.
+  png="${IMAGES_DIR}"
+  if [ "${THEME}" = dark ] && printf '%s' "${state}" | grep -q '"theme": "dark"'; then png="${DARK_DIR}"; fi
+  png="${png}/$(image_name "${name}").png"
   # Drawn in the work folder. The committed PNG is the only record of what is live, so it changes
   # only when this card is.
   screenshot_card "${WORK_DIR}/card.html" "${draft}"
@@ -603,6 +619,8 @@ for full in "${REPOS[@]}"; do
   fi
 
   step "Uploading"
+  # What is set now, so that a failed upload is not mistaken for the card that was there before it.
+  og_before="$(card_url "${full}")" || og_before="unknown"
   # A NON-ZERO RETURN HERE DOES NOT MEAN NOTHING HAPPENED. It means the eval did not hand back
   # `{"ok":true}` — and `cmux browser eval` has its own timeout while the page keeps running
   # after it returns, so the finalize PUT that repoints og:image may well have landed. Treating
@@ -610,8 +628,12 @@ for full in "${REPOS[@]}"; do
   # branch never checked against the public page, while telling the operator the opposite.
   if ! upload_card "${owner}" "${name}" "${draft}" >/dev/null; then
     say "     upload did not report success after 3 attempts — checking what actually landed"
-    if ! og_now="$(card_url "${full}")"; then
-      say "     could not check the public page, so whether a card was set is not known"
+    if ! og_now="$(card_url "${full}")" || { [ -n "${og_now}" ] && [ "${og_before}" = "unknown" ]; }; then
+      say "     could not check the public page, so whether this card was set is not known"
+      FAILED=$((FAILED + 1))
+      continue
+    elif [ -n "${og_now}" ] && [ "${og_now}" = "${og_before}" ]; then
+      say "     this card was not set; the one uploaded before it still is"
       FAILED=$((FAILED + 1))
       continue
     elif [ -n "${og_now}" ]; then

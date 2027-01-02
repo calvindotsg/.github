@@ -36,12 +36,13 @@ if name == "curl":
     url = next(a for a in args if a.startswith("https://"))
     if "repository-images" in url:                       # is the card being served?
         print("200" if s["serving"] else "404", end="")
-        sys.exit(0)
+        sys.exit(28 if s["serving"] == "cut off" else 0)
     page = s["pages"].pop(0) if len(s["pages"]) > 1 else s["pages"][0]
     json.dump(s, open(d + "/state", "w"))
     if page == "down":
         sys.exit("curl: (6) Could not resolve host: github.com")
-    host = {"default": "opengraph.githubassets.com/1/a", "card": "repository-images.githubusercontent.com/1/a"}.get(page)
+    host = {"default": "opengraph.githubassets.com/1/a", "card": "repository-images.githubusercontent.com/1/a",
+            "old card": "repository-images.githubusercontent.com/1/old"}.get(page)
     print(f'<meta property="og:image" content="https://{host}">' if host else "<html></html>")
     sys.exit(0)
 if name == "gh":
@@ -83,7 +84,8 @@ def check(label, ok, detail=""):
 
 
 class Run:
-    """One run in a copy of the tree whose images/ and images/dark/ hold a PNG that reads `old`."""
+    """One run in a copy of the tree whose images/ and images/dark/ hold a PNG that reads `old`. `pages` is what the
+    public page names at each look, the last one for good; an upload looks once before it starts."""
 
     def __init__(self, *args, repos=("o/r",), overrides=None, languages=1, avatar=None, archived=False, private=False, **state):
         with tempfile.TemporaryDirectory(prefix="social-") as tmp:
@@ -104,7 +106,7 @@ class Run:
             meta = {"name": "r", "description": "d", "stargazerCount": 0, "isArchived": archived, "isPrivate": private,
                     "owner": {"avatarUrl": avatar}, "primaryLanguage": {"name": "L0", "color": "#3572A5"},
                     "languages": {"edges": edges}, "licenseInfo": None, "repositoryTopics": {"nodes": []}}
-            (d / "state").write_text(json.dumps({"serving": True, "pages": ["card"], "gh": "up", "upload": True,
+            (d / "state").write_text(json.dumps({"serving": True, "pages": ["default", "card"], "gh": "up", "upload": True,
                                                  "png": [1280, 640, 5000], "layout": LAYOUT, "meta": meta, **state}))
             (d / "calls").touch()
             p = subprocess.run(["bash", str(d / "tree/scripts/social-preview.sh"), *args, *repos], capture_output=True,
@@ -154,6 +156,7 @@ def _():
     check("...a page that names no image is unknown too", r.code == 1 and "could not check" in r.out, r.out)
     r = Run("--remove", pages=["down"])
     check("--remove: unknown, exit 1", r.code == 1 and "not known" in r.out and "back to GitHub" not in r.out, r.out)
+    check("...which is no abort", "ABORTED" not in r.out, r.out)
     r = Run("--remove", pages=["default"])
     check("...a real default: back to the generated card", r.code == 0 and "back to GitHub" in r.out, r.out)
     r = Run("--remove", pages=["card"])
@@ -162,11 +165,17 @@ def _():
     check("a failed upload: unknown", r.code == 1 and "not known" in r.out and "nothing was set" not in r.out, r.out)
     r = Run(upload=False, pages=["default"])
     check("...a real default: nothing was set", r.code == 1 and "nothing was set" in r.out, r.out)
-    r = Run(upload=False, pages=["card"])
+    r = Run(upload=False, pages=["default", "card"])
     check("...a card that landed anyway is verified", r.code == 0 and "a card IS set" in r.out, r.out)
-    r = Run(serving=False, pages=["card", "down"])
+    r = Run(upload=False, pages=["old card"])
+    check("...the card from before is not the new one", r.code == 1 and "was not set" in r.out and r.light == "old", r.out)
+    r = Run(upload=False, pages=["down", "card"])
+    check("...and with no look before it, unknown", r.code == 1 and "not known" in r.out and r.light == "old", r.out)
+    r = Run(upload=False, pages=["down"], repos=("o/r", "o/s"))
+    check("...a run that goes on prints no abort", "--> o/s" in r.out and "ABORTED" not in r.out, r.out)
+    r = Run(serving=False, pages=["default", "card", "down"])
     check("a revert that cannot be checked is not called done", r.code == 1 and "MAY STILL HAVE" in r.out and "is back on" not in r.out, r.out)
-    r = Run(serving=False, pages=["card", "default"])
+    r = Run(serving=False, pages=["default", "card", "default"])
     check("...one that can be is", r.code == 1 and "is back on the generated card" in r.out, r.out)
     r = Run(serving=False, pages=["card"])
     check("...and one that failed says so", r.code == 1 and "STILL HAS THE BROKEN CARD" in r.out, r.out)
@@ -177,26 +186,33 @@ def _():
     for bad in ("0", "00", "2m"):
         r = Run("--serve-timeout", bad)
         check(f"{bad} is refused before anything opens", r.code == 1 and "--serve-timeout" in r.out and not r.opened, r.out)
-    r = Run("--serve-timeout", "25", serving=False, pages=["card", "default"])
+    r = Run("--serve-timeout", "25", serving=False, pages=["default", "card", "default"])
     check("25 waits 25 seconds, not 30", r.sleeps == [10, 10, 5] and "after 25s" in r.out, (r.sleeps, r.out))
-    check("08 is eight, not octal", Run("--serve-timeout", "08", serving=False, pages=["card", "default"]).sleeps == [8])
+    r = Run("--serve-timeout", "1", serving="cut off", pages=["default", "card", "default"])
+    check("a 200 that times out is not serving", r.code == 1 and "NOT serving" in r.out and r.light == "old", r.out)
+    check("08 is eight, not octal", Run("--serve-timeout", "08", serving=False, pages=["default", "card", "default"]).sleeps == [8])
 
 
 @section("-- the committed PNG changes only when the card is live (#54) --")
 def _():
-    check("not serving: the old PNG stays", Run(serving=False, pages=["card", "default"]).light == "old")
+    check("not serving: the old PNG stays", Run(serving=False, pages=["default", "card", "default"]).light == "old")
     check("upload did not take: the old PNG stays", Run(pages=["default"]).light == "old")
     r = Run("--force", serving=False)
     check("--force: the card is set, so the PNG is replaced", r.light == "new" and r.code == 1, r.out)
     r = Run("--theme", "dark", "--render-only")
     check("--theme dark writes images/dark and leaves the light one", (r.light, r.dark) == ("old", "new"), r.out)
     check("...the light run leaves the dark one", Run("--render-only").dark == "old")
+    r = Run("--theme", "dark", "--render-only", overrides={"o/r": {"theme": "light"}})
+    check("...and a card repos.json sets to light never lands in images/dark", (r.light, r.dark) == ("new", "old"), r.out)
 
 
 @section("-- --remove needs nothing that drawing does (#55) --")
 def _():
     r = Run("--remove", gh="down", pages=["default"])
     check("metadata down: the removal still runs", r.code == 0 and r.evals == 1 and "back to GitHub" in r.out, r.out)
+    check("...and prints no abort", "ABORTED" not in r.out, r.out)
+    r = Run("--remove", gh="down", pages=["down"])
+    check("...but not when the page is not public either: it may be private", r.code == 1 and r.evals == 0, r.out)
     r = Run("--remove", avatar="http://127.0.0.1:1/a.png", pages=["default"])
     check("avatar down: the removal still runs", r.code == 0 and r.evals == 1, r.out)
     for state in ("archived", "private"):
@@ -232,6 +248,7 @@ def _():
     for label, state in (("wrong size", {"png": [800, 600, 5000]}), ("collapsed language bar", {"layout": {**LAYOUT, "barHeight": 0}})):
         r = Run(**state)
         check(f"{label}: nothing is uploaded, the old PNG stays", r.code == 1 and r.evals == 1 and r.light == "old", r.out)
+        check("...and the abort is reported, once", r.out.count("ABORTED") == 1, r.out)
 
 
 @section("-- the language bar (#64, #65) --")
