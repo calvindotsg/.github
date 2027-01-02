@@ -37,7 +37,7 @@ on:
         type: boolean
         default: false
 
-# pull-requests: read lets gate-rules.py read the PR's reviews when a change needs Calvin (plan 3.4).
+# pull-requests: read is for a caller's own gate. gate-rules.py reads no review and calls no API.
 permissions:
   contents: read
   pull-requests: read
