@@ -11,10 +11,11 @@ LinkedIn. `scripts/social-preview.sh` draws one from the repository's own metada
 
 `images/` holds the PNG last uploaded for each repository. GitHub gives no way to read a social
 preview back, so a committed copy is the only record of what is live — and the only way a change
-to the design shows up as a diff.
+to the design shows up as a diff. An upload replaces that copy only once the new card is live;
+`--render-only` replaces it at once.
 
-`images/dark/` holds the same six drawn with `--theme dark`. **Nothing uploads these** — the
-social preview slot takes one image and it is the light one. They exist because a card is also
+`images/dark/` holds the same six drawn with `--theme dark`, which writes there by default.
+**Nothing uploads these** — the social preview slot takes one image and it is the light one. They exist because a card is also
 useful inside a README, and a README is rendered in the *reader's* theme: a light-canvas PNG on
 GitHub's dark mode is a glaring white slab. Embed the pair instead, which GitHub supports and
 keeps through its HTML sanitiser (verified: `<picture>`, `<source media>`, `<td width>` and a
@@ -68,7 +69,12 @@ been decoration is carrying information instead.
 That leaves the install command as the clearest single win, and `repos.json` is where the three
 that have one keep it. It is optional: a repository with no entry still gets a card.
 
+`scripts/test-social-preview.py` runs the script with stand-ins for `cmux`, `gh` and `curl`. It does
+not test the real browser, or GitHub's upload protocol.
+
 ## The language bar is only as truthful as linguist's defaults
+
+The bar counts up to 100 languages, and leaves out any under 1.2% of the total as too thin to see.
 
 The bar states a fact about a repository, so it is worth knowing where that fact comes from.
 GitHub computes it with [linguist][linguist], which counts bytes of tracked files on the

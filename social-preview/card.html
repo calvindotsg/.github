@@ -224,8 +224,8 @@
      * THE ONE LINE GITHUB'S GENERATED CARD CANNOT DRAW, and the reason a custom card exists at
      * all. An install command is in no GitHub metadata field, so no card built from metadata can
      * ever show it — while everything else here (name, description, language, counters) the
-     * default card already draws, live, and better. A card without this element is a downgrade;
-     * `scripts/social-preview.sh` refuses to upload one without being forced.
+     * default card already draws, live, and better. It is optional: a repository with no install
+     * command in repos.json gets a card without this line.
      *
      * Set as a terminal line rather than a button, because that is where the command is going to
      * be typed, and the card is already speaking that language in its utility face.
@@ -462,15 +462,21 @@
     /* Segments below ~1.2% are dropped rather than drawn: at 1200px of card width they are a
      * sub-pixel sliver that reads as a rendering seam, and the remainder is renormalised so the
      * bar still spans the full width. GitHub keeps them; at this size they do not survive. */
-    const langs = (CARD.languages || []).filter((l) => l.size > 0);
-    if (langs.length) {
+    function langBar(languages) {
+        const langs = (languages || []).filter((l) => l.size > 0);
         const total = langs.reduce((n, l) => n + l.size, 0);
         const kept = langs.filter((l) => l.size / total >= 0.012);
         const keptTotal = kept.reduce((n, l) => n + l.size, 0) || 1;
-        $("langbar").innerHTML = kept
+        // The colour goes into markup, so only a plain hex value gets there.
+        return kept
             .map((l) => '<span style="width:' + (100 * l.size / keptTotal).toFixed(3) +
-                        '%;background:' + (l.color || "#8A8A8F") + '"></span>')
+                        '%;background:' + (parseHex(l.color) ? l.color : "#8A8A8F") + '"></span>')
             .join("");
+    }
+
+    const bar = langBar(CARD.languages);
+    if (bar) {
+        $("langbar").innerHTML = bar;
         $("langbar").hidden = false;
         document.querySelector(".card").classList.add("has-langbar");
     }
