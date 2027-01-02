@@ -41,8 +41,9 @@ THE RULES. No GitHub review is read: Calvin, 12 Dec 2026 (records c461edcd 09:23
     settings  a settings.json that has Claude Code's `permissions` or `hooks` at the base loses a deny rule, or a
               hook command (or the statusLine command) at the base is gone or changed at HEAD, or HEAD holds a hook
               that the base does not (a new settings.json with a hook included). Adding a deny rule is fine.
-              It also fires when a part of a type Claude Code does not read (`deny` a string, a hook's command a list)
-              comes, goes, moves or changes, also when the file at the base is not JSON.
+              It also fires when a change adds, drops, moves or changes one of these parts with a type Claude Code does
+              not read: `permissions`, `deny`, `hooks`, a hook's matcher or command, or the `statusLine` command. That
+              holds when the file at the base is not JSON, too.
   Fail, never liftable: each item prints as `blocked: <rule>: <item>`, exit 3. The builder fixes it.
     scan      an added line carries a secret's shape, or an email, phone number or chat id that the base
               tree does not already hold. The hit is named by file, line and kind; its value is never printed.
