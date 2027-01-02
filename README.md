@@ -26,11 +26,11 @@ Not inherited, but called: `.github/workflows/gate.yml`, the [shared gate workfl
 `scripts/setup-repo.sh` applies a shared baseline to **one repository at a time**. It is opt-in: nothing in this repo applies it automatically, and it has not been run against every `calvindotsg` repo. Treat the list below as what the script *does*, not as a description of any given repo's current state.
 
 - Squash-only merges with PR title + description
-- Auto-delete branches on merge, auto-merge enabled
+- Auto-delete branches on merge, auto-merge enabled, "Update branch" button shown on pull requests
 - Wiki and Projects disabled
 - Dependabot alerts and security updates
 - Default workflow permissions set to `read`. Whether Actions may **create and approve** pull requests is preserved rather than overwritten, and `ACTIONS_MAY_OPEN_PRS=yes|no` sets it explicitly — one GitHub setting covers both verbs, so forcing it off breaks any workflow that opens its own pull request. That is not hypothetical: it broke `portfolio-v2`'s nightly for two nights. The better fix for such a repo is a GitHub App or PAT for that one call, which this setting does not govern
-- Branch protection (PRs required, enforce admins, no force push) — status check names are set separately, since they vary per CI matrix, and any already configured are preserved on re-run
+- Branch protection on `main` (PRs required, enforce admins, no force push, no deletion). Everything else already set there is kept on a re-run: status checks, review rules, push restrictions and the other flags. Status check names are set separately, since they vary per CI matrix
 
 Public repositories only, because GitHub offers these nowhere else:
 
@@ -39,10 +39,12 @@ Public repositories only, because GitHub offers these nowhere else:
   GitHub and its partners publish. Private keys, connection strings and bespoke secrets need
   `secret_scanning_non_provider_patterns`, which is a paid feature and is off across this account.
 
-The script reads the repository's visibility and archived state before writing anything. An
-archived repo is read-only, so it stops and says so instead of failing on the first write; a
-private repo has the two public-only steps skipped rather than aborting on them. If that metadata
-cannot be read at all, it writes nothing.
+The script checks what it can before writing anything. An archived repo is read-only, so it stops
+and says so instead of failing on the first write; a private repo has the two public-only steps
+skipped rather than aborting on them. It writes nothing when the repository has no `main` branch,
+when `ACTIONS_MAY_OPEN_PRS` is neither `yes` nor `no`, or when one of these reads fails. The existing
+branch protection is read just before it is replaced; if that read fails, the steps before it stay
+applied and protection is left alone.
 
 It also **reports** — writing nothing — on whether Dependabot *version* updates are actually
 live. That one is a report rather than a setting because GitHub gives it no API: alerts and
@@ -57,6 +59,8 @@ stale anyway. `calvindotsg/portfolio-v2` sat like that for 17 days.
 ```
 
 Project-specific settings (homepage, topics, status check names) are set separately — the script prints a reminder.
+
+`scripts/test-setup-repo.py` runs the script against a stand-in `gh`. It needs `jq`, and touches no repository.
 
 To check whether a repo has actually had the baseline applied, query **both** protection
 systems. Neither endpoint reports the other, so checking one alone is wrong in both directions.
