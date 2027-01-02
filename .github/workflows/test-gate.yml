@@ -2,7 +2,7 @@
 # request has it, must pass a clean command and fail a planted fault.
 #
 # The job `planted` is red on purpose, so the run as a whole always reads as failed. Read the job `proof`: it is
-# green only when `scripts` and `clean` passed and `planted` failed.
+# green only when `scripts`, `mutations` and `clean` passed and `planted` failed.
 name: test-gate
 on:
   pull_request:
@@ -18,6 +18,24 @@ jobs:
         with:
           persist-credentials: false
       - run: bash scripts/test-gate-scope.sh --mutate
+      # Every suite is found by its name, so a new one cannot be left out.
+      - run: |
+          for t in scripts/test-*.py; do echo "== $t"; python3 "$t" || failed=1; done
+          exit "${failed:-0}"
+
+  # Each planted defect in gate-rules.py must fail a case.
+  mutations:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 scripts/test-gate-rules.py --mutate --part ${{ matrix.part }}/4
 
   # Passes only on Linux, with fish, on GitHub's merge of the pull request into its base (two parents): that tree is
   # what a merge would give, so a gate that checks out another one proves nothing.
@@ -41,15 +59,16 @@ jobs:
       mac-scope: ""
 
   proof:
-    needs: [scripts, clean, planted]
+    needs: [scripts, mutations, clean, planted]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
       - env:
           SCRIPTS: ${{ needs.scripts.result }}
+          MUTATIONS: ${{ needs.mutations.result }}
           CLEAN: ${{ needs.clean.result }}
           PLANTED: ${{ needs.planted.result }}
         run: |
-          echo "scripts=$SCRIPTS clean=$CLEAN planted=$PLANTED (want success, success, failure)"
-          [ "$SCRIPTS" = success ] && [ "$CLEAN" = success ] && [ "$PLANTED" = failure ]
+          echo "scripts=$SCRIPTS mutations=$MUTATIONS clean=$CLEAN planted=$PLANTED (want success, success, success, failure)"
+          [ "$SCRIPTS" = success ] && [ "$MUTATIONS" = success ] && [ "$CLEAN" = success ] && [ "$PLANTED" = failure ]
