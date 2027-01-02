@@ -41,8 +41,8 @@ THE RULES. No GitHub review is read: Calvin, 12 Dec 2026 (records c461edcd 09:23
     settings  a settings.json that has Claude Code's `permissions` or `hooks` at the base loses a deny rule, or a
               hook command (or the statusLine command) at the base is gone or changed at HEAD, or HEAD holds a hook
               that the base does not (a new settings.json with a hook included). Adding a deny rule is fine.
-              It also fires when a `permissions`, `deny` or `hooks` of a type Claude Code does not read (a string for a
-              list) comes, goes or changes.
+              It also fires when a part of a type Claude Code does not read (`deny` a string, a hook's command a list)
+              comes, goes, moves or changes, also when the file at the base is not JSON.
   Fail, never liftable: each item prints as `blocked: <rule>: <item>`, exit 3. The builder fixes it.
     scan      an added line carries a secret's shape, or an email, phone number or chat id that the base
               tree does not already hold. The hit is named by file, line and kind; its value is never printed.
@@ -334,10 +334,10 @@ def claude_settings(text):
         return None
     wrong = set()
 
-    def part(where: dict, key: str, kind: type, name: str):
+    def part(where: dict, key: str, kind: type, name: str, *place):
         value = where.get(key)
         if value is not None and not isinstance(value, kind):
-            wrong.add((name, json.dumps(value, sort_keys=True)))   # the value too: a change of it is a change
+            wrong.add((name, place, json.dumps(value, sort_keys=True)))   # place and value too: a move or a change counts
             value = None
         return kind() if value is None else value
 
@@ -347,13 +347,16 @@ def claude_settings(text):
     hooks = set()
     groups = part(data, "hooks", dict, "hooks")
     for event in groups:
-        for g in part(groups, event, list, "hooks"):
-            for h in part(g, "hooks", list, "hooks") if isinstance(g, dict) else []:
+        for i, g in enumerate(part(groups, event, list, "hooks", event)):
+            if not isinstance(g, dict):
+                continue
+            part(g, "matcher", str, "a hook's matcher", event, i)
+            for j, h in enumerate(part(g, "hooks", list, "hooks", event, i)):
                 if isinstance(h, dict):
-                    command = h.get("command")
                     hooks.add((event, word(g.get("matcher", "")),
-                               command if command and isinstance(command, str) else word(h)))
+                               part(h, "command", str, "a hook's command", event, i, j) or word(h)))
     status = data.get("statusLine") if isinstance(data.get("statusLine"), dict) else {}
+    part(status, "command", str, "the statusLine command")
     return deny, hooks, word(status.get("command", "")), wrong
 
 
@@ -391,7 +394,13 @@ def config_safety(base: str, changed: list, block_unignore: bool = False) -> lis
         for side in (before, after):
             if isinstance(side, tuple) and "/" not in path:
                 guards |= guard_paths([c for _, _, c in side[1]] + [side[2]])
-        if path not in changed or before == "unreadable":
+        if path not in changed:
+            continue
+        if isinstance(after, tuple):
+            known = before[3] if isinstance(before, tuple) else set()
+            settings += [f"{path} {name} has or had a type Claude Code does not read"
+                         for name in sorted({w[0] for w in after[3] ^ known})]
+        if before == "unreadable":
             continue
         if before is None:
             if not isinstance(after, tuple):
@@ -400,8 +409,6 @@ def config_safety(base: str, changed: list, block_unignore: bool = False) -> lis
         if not isinstance(after, tuple):
             settings.append(f"{path} is no longer Claude Code settings")
             continue
-        settings += [f"{path} {name} has or had a type Claude Code does not read"
-                     for name in sorted({n for n, _ in after[3] ^ before[3]})]
         settings += [f"{path} deny rule lost: {d}" for d in sorted(before[0] - after[0])]
         settings += [f"{path} hook lost or changed: {e} {m!r}" for e, m, _ in sorted(before[1] - after[1])]
         settings += [f"{path} hook new: {e} {m!r}" for e, m, _ in sorted(after[1] - before[1])]

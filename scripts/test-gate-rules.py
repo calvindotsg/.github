@@ -376,6 +376,26 @@ def settings_cases(r: Rig, tool: Path) -> None:
     strings = [json.dumps({**good, "permissions": {"deny": d}}) for d in ("Bash(sudo *)", "Bash(rm *)")]
     repo, b = r.repo({**home, "settings.json": strings[0]}, {"settings.json": strings[1]})
     check("RED settings: one wrong type for another", r.run(repo, b).returncode == 1)
+    moved = [json.dumps({**good, "hooks": h}) for h in ({"Stop": "x"}, {"SessionEnd": "x"}, "x")]
+    for label, was, now, want in (
+            ("a wrong value moves to another event", moved[0], moved[1], "settings.json hooks has or had a type"),
+            ("...and from an event to the whole of hooks", moved[0], moved[2], "settings.json hooks has or had a type"),
+            ("the base is not JSON and deny is a string", "{bad", json.dumps({"permissions": {"deny": "x"}}), "settings.json deny has or had a type"),
+            ("...and a matcher is a list", "{bad", json.dumps({"hooks": {"Stop": [{"matcher": ["x"], "hooks": []}]}}),
+             "settings.json a hook's matcher has or had a type"),
+            ("...and a hook's command is a list", "{bad", json.dumps({"hooks": {"Stop": [{"hooks": [{"command": ["x"]}]}]}}),
+             "settings.json a hook's command has or had a type"),
+            ("a new statusLine command is a list", json.dumps({k: v for k, v in good.items() if k != "statusLine"}), json.dumps({**good, "statusLine": {"command": ["x"]}}),
+             "settings.json the statusLine command has or had a type")):
+        repo, b = r.repo({**home, "settings.json": was}, {"settings.json": now})
+        p = r.run(repo, b)
+        check(f"RED settings: {label}", p.returncode == 1 and want in p.stdout and last(p).startswith("needs-calvin=settings.json weakened")
+              and "Traceback" not in p.stderr, p.stdout + p.stderr)
+    same = {**good, "permissions": {"deny": "x"}, "hooks": {"Stop": [{"matcher": ["x"], "hooks": [{"command": ["x"]}]}]}, "statusLine": {"command": ["x"]}}
+    repo, b = r.repo({**home, "settings.json": json.dumps(same)}, {"settings.json": json.dumps({**same, "model": "m"})})
+    check("GREEN settings: every wrong-typed part stays the same and something else changes", clean(r.run(repo, b)))
+    repo, b = r.repo({**home, "settings.json": "{bad"}, {"settings.json": json.dumps({"permissions": {"deny": ["x"]}})})
+    check("GREEN settings: a base that is not JSON, repaired with right types", clean(r.run(repo, b)))
     nulls = [json.dumps({**good, "hooks": {"PreToolUse": [{"matcher": m, "hooks": [{"command": "x"}]}]}}) for m in (None, "null")]
     repo, b = r.repo({**home, "settings.json": nulls[0]}, {"settings.json": nulls[1]})
     check("RED settings: a matcher goes from null (every tool) to the text null (none)", r.run(repo, b).returncode == 1)
@@ -1124,9 +1144,13 @@ MUTATIONS = [
     ("--memory ignored", "                memory.append(argv[i + 1])", "                pass"),
     ("--memory read as the base", '            if argv[i] == "--base":', "            if True:"),
     ("one grep for each occurrence", "@functools.lru_cache(maxsize=None)   # one git grep", "# one git grep"),
-    ("settings: a wrong type not named", "            wrong.add((name, ", "            set().add((name, "),
+    ("settings: a wrong type not named", "            wrong.add((name, place", "            set().add((name, place"),
     ("settings: a changed wrong type passes", "json.dumps(value, sort_keys=True)))", "0))"),
-    ("settings: a wrong type taken away passes", "after[3] ^ before[3]", "after[3] - before[3]"),
+    ("settings: a wrong type taken away passes", "after[3] ^ known", "after[3] - known"),
+    ("settings: a wrong type that moves passes", "wrong.add((name, place, ", "wrong.add((name, (), "),
+    ("settings: a wrong type over a base that is not JSON passes", "if isinstance(after, tuple):\n            known", "if isinstance(after, tuple) and before != \"unreadable\":\n            known"),
+    ("settings: a wrong matcher not named", "            part(g, \"matcher\", str,", "            0 and part(g, \"matcher\", str,"),
+    ("settings: a wrong statusLine command not named", "    part(status, \"command\", str,", "    0 and part(status, \"command\", str,"),
     ("settings: null and its text are one", '"\\0" + json.dumps', "json.dumps"),
     ("settings: a wrong type crashes", "not isinstance(value, kind):", "False:"),
     ("guards: a nested settings.json counts", ' and "/" not in path:\n                guards', ":\n                guards"),
@@ -1175,7 +1199,7 @@ MUTATIONS = [
     ("settings: a new hook ignored", "settings += [f\"{path} hook new: {e} {m!r}\" for e, m, _ in sorted(after[1] - before[1])]",
      "pass"),
     ("settings: a new file's hooks ignored", "            before = (set(), set(), \"\", set())\n", "            continue\n"),
-    ("settings: a hook with no command unread", "command if command and isinstance(command, str) else word(h)", "command or \"\""),
+    ("settings: a hook with no command unread", "event, i, j) or word(h)", "event, i, j)"),
     ("settings: statusLine ignored", "        if before[2] and before[2] != after[2]:", "        if False:"),
     ("settings: unparseable head passes", "\n        if not isinstance(after, tuple):\n", "\n        if after is None:\n"),
     ("settings: a new file that is not JSON is read", "            if not isinstance(after, tuple):\n", "            if after is None:\n"),
