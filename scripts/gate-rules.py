@@ -41,11 +41,14 @@ THE RULES. No GitHub review is read: Calvin, 12 Dec 2026 (records c461edcd 09:23
     settings  a settings.json that has Claude Code's `permissions` or `hooks` at the base loses a deny rule, or a
               hook command (or the statusLine command) at the base is gone or changed at HEAD, or HEAD holds a hook
               that the base does not (a new settings.json with a hook included). Adding a deny rule is fine.
+              It also fires when `permissions`, `deny` or `hooks` gets a type Claude Code does not read (a string for a list).
   Fail, never liftable: each item prints as `blocked: <rule>: <item>`, exit 3. The builder fixes it.
     scan      an added line carries a secret's shape, or an email, phone number or chat id that the base
               tree does not already hold. The hit is named by file, line and kind; its value is never printed.
-    guards    a script that a hook or the statusLine runs (read from settings.json at the base and HEAD) changes
-              and its test does not: a test file in its directory named for it, else any test file there.
+    guards    a script that a hook or the statusLine runs (read from the root settings.json at the base and HEAD)
+              changes and its test does not: a test file in its directory named for it, else any test file there.
+              Only the root file counts, as its `~/.claude/` paths are this repo's own (.github#47: no caller had a nested
+              one that runs a script). `settings` above judges a settings.json at any depth.
     unignore  only with --block-unignore, which a repository whose .gitignore is a whitelist passes from its ./gate: the
               `!` lines of `gitignore` above fail here and are not a flag. A dropped ignore line stays a flag. His
               answer of 14 Dec 2026 (record fe6e1055, "1a, 2a") lets through only a `!` line for a file the change adds.
@@ -180,6 +183,7 @@ def is_memory(path: str, globs: list[str]) -> bool:
     return any(fnmatch.fnmatchcase(path, g) for g in globs)
 
 
+@functools.lru_cache(maxsize=None)   # one git grep reads the whole tree: once for each value, not each occurrence
 def in_base(base: str, rx: re.Pattern, needle: str) -> bool:
     """True if the base holds needle as a whole identifier: rx finds exactly it on some base line, not a longer one."""
     p = subprocess.run(["git", "grep", "-h", "-F", "-e", needle, base, "--"], capture_output=True, text=True,
@@ -319,23 +323,36 @@ def quiet(base: str, item: str, changed: list) -> str:
 
 
 def claude_settings(text):
-    """(deny rules, hook commands, statusLine command) of a Claude Code settings.json, or None if it is not one."""
+    """(deny rules, hook commands, statusLine command, parts of a wrong type) of a Claude Code settings.json, or None if
+    it is not one. A part of a wrong type reads as empty and is named, so the other parts are still compared."""
     try:
         data = json.loads(text) if text is not None else None
     except ValueError:
         return "unreadable"
     if not isinstance(data, dict) or not ("permissions" in data or "hooks" in data):
         return None
-    perms = data.get("permissions") if isinstance(data.get("permissions"), dict) else {}
-    deny = {d for d in perms.get("deny") or [] if isinstance(d, str)}
+    wrong = set()
+
+    def part(where: dict, key: str, kind: type, name: str):
+        value = where.get(key)
+        if value is not None and not isinstance(value, kind):
+            wrong.add(name)
+            value = None
+        return kind() if value is None else value
+
+    word = lambda v: v if isinstance(v, str) else json.dumps(v, sort_keys=True)
+    deny = {d for d in part(part(data, "permissions", dict, "permissions"), "deny", list, "deny") if isinstance(d, str)}
     hooks = set()
-    for event, groups in (data.get("hooks") or {}).items():
-        for g in groups if isinstance(groups, list) else []:
-            for h in (g.get("hooks") or []) if isinstance(g, dict) else []:
+    groups = part(data, "hooks", dict, "hooks")
+    for event in groups:
+        for g in part(groups, event, list, "hooks"):
+            for h in part(g, "hooks", list, "hooks") if isinstance(g, dict) else []:
                 if isinstance(h, dict):
-                    hooks.add((event, g.get("matcher", ""), h.get("command") or json.dumps(h, sort_keys=True)))
+                    command = h.get("command")
+                    hooks.add((event, word(g.get("matcher", "")),
+                               command if command and isinstance(command, str) else word(h)))
     status = data.get("statusLine") if isinstance(data.get("statusLine"), dict) else {}
-    return deny, hooks, status.get("command", "")
+    return deny, hooks, word(status.get("command", "")), wrong
 
 
 def guard_paths(commands) -> set:
@@ -377,10 +394,11 @@ def config_safety(base: str, changed: list, block_unignore: bool = False) -> lis
         if before is None:
             if not isinstance(after, tuple):
                 continue
-            before = (set(), set(), "")
+            before = (set(), set(), "", set())
         if not isinstance(after, tuple):
             settings.append(f"{path} is no longer Claude Code settings")
             continue
+        settings += [f"{path} {name} has a type Claude Code does not read" for name in sorted(after[3] - before[3])]
         settings += [f"{path} deny rule lost: {d}" for d in sorted(before[0] - after[0])]
         settings += [f"{path} hook lost or changed: {e} {m!r}" for e, m, _ in sorted(before[1] - after[1])]
         settings += [f"{path} hook new: {e} {m!r}" for e, m, _ in sorted(after[1] - before[1])]

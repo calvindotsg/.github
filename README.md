@@ -140,8 +140,6 @@ A caller, pinned by full SHA. It has no `push` trigger, and its weekly full pass
 name: gate
 on:
   pull_request:
-  pull_request_review:
-    types: [submitted]
   schedule:
     - cron: "17 2 * * 1"
   workflow_dispatch:
@@ -156,14 +154,14 @@ jobs:
       mac-scope: skills/orchestrator/*
 ```
 
-Its checks report as `gate / linux` and `gate / macos`. A submitted review re-runs them, but no rule reads
-one (below). A macOS job skipped by its `if:` still reports,
+Its checks report as `gate / linux` and `gate / macos`. It has no `pull_request_review` trigger: no rule reads a review
+(below), so one would only run the gate again. A macOS job skipped by its `if:` still reports,
 so both can be required. A workflow `paths:` filter would never report, and a required check would then
 wait forever. `scripts/test-gate-scope.sh [--mutate]` tests the scope step exactly as the workflow has it.
 
-`.github/workflows/test-gate.yml` runs the shared gate as each pull request here has it: a clean command must pass and
-a planted fault must fail. Read the job `proof`. The job `planted / linux` is red on purpose, so the run always reads as
-failed. A merge here changes no caller: each one names a commit. Where Calvin's Mac has to run a caller's gate
+`.github/workflows/test-gate.yml` runs every `scripts/test-*` suite, and the shared gate as each pull request here has
+it: a clean command must pass and a planted fault must fail. Read the job `proof`. The job `planted / linux` is red
+on purpose, so the run always reads as failed. A merge here changes no caller: each one names a commit. Where Calvin's Mac has to run a caller's gate
 before a merge, moving that commit needs the Mac's run too, never GitHub's own result.
 
 ### The needs-Calvin rules
@@ -194,14 +192,15 @@ orchestrator's merge step puts the reason in his next brief:
 **His to decide** prints the same way and exits 1:
 
 - `settings`: a Claude Code `settings.json` loses a deny rule, loses or changes a hook or the `statusLine`
-  command, or gains a hook. Adding a deny rule is fine.
+  command, gains a hook, or has a `permissions`, `deny` or `hooks` of a type Claude Code does not read. Adding a deny
+  rule is fine.
 
 **Blocked** prints as `blocked:` lines and exits 3. No approval clears it; the builder fixes the change:
 
 - `scan`: an added line has a secret's shape, or an email, phone number or chat id the base tree does not hold.
   No rule quotes a changed line from a file that holds one of these: CI would print it.
-- `guards`: a script that a hook or the `statusLine` runs changes without its test (a test file beside it named for
-  it, else any test file beside it).
+- `guards`: a script that a hook or the `statusLine` in the root `settings.json` runs changes without its test (a test
+  file beside it named for it, else any test file beside it).
 - `unignore`: with `--block-unignore` only. The `!` lines that `gitignore` would flag fail instead. A repository whose
   `.gitignore` is a whitelist passes the option from its `./gate`.
 
